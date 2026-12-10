@@ -16,7 +16,12 @@ export default function PublicClarificationPage({ params }: { params: { token: s
   const [questions, setQuestions] = useState<ClientQuestionRecord[]>([]);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
-  const [submittedCount, setSubmittedCount] = useState<number | null>(null);
+  const [submitSummary, setSubmitSummary] = useState<{
+    updated_count: number;
+    updated_requirements_count?: number;
+    brief_regenerated?: boolean;
+    completeness_score?: number | null;
+  } | null>(null);
 
   useEffect(() => {
     api
@@ -48,7 +53,12 @@ export default function PublicClarificationPage({ params }: { params: { token: s
     try {
       const res = await api.submitPublicClarification(params.token, answers);
       setQuestions(res.questions);
-      setSubmittedCount(res.updated_count);
+      setSubmitSummary({
+        updated_count: res.updated_count,
+        updated_requirements_count: res.updated_requirements_count,
+        brief_regenerated: res.brief_regenerated,
+        completeness_score: res.completeness_score,
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to submit responses.");
     } finally {
@@ -93,12 +103,18 @@ export default function PublicClarificationPage({ params }: { params: { token: s
               </p>
             </Card>
 
-            {submittedCount !== null && (
-              <Card className="p-4 border-[#20A779] bg-[#20A779]/10 flex items-center gap-2.5 text-sm text-[#172443]">
+            {submitSummary && (
+              <Card className="p-4 border-[#20A779] bg-[#E6F7F1] flex items-center gap-2.5 text-sm text-[#003826]">
                 <CheckCircle2 className="w-5 h-5 text-[#20A779] shrink-0" />
                 <span>
-                  Recorded <strong>{submittedCount}</strong> response(s). Your project team can now
-                  regenerate the brief with your decisions.
+                  Recorded <strong>{submitSummary.updated_count}</strong> answer(s).{" "}
+                  {submitSummary.brief_regenerated
+                    ? `Updated ${submitSummary.updated_requirements_count ?? 0} linked requirement(s) and automatically regenerated the final project brief${
+                        typeof submitSummary.completeness_score === "number"
+                          ? ` (${submitSummary.completeness_score}% complete)`
+                          : ""
+                      }.`
+                    : "Your project team can now review your decisions."}
                 </span>
               </Card>
             )}

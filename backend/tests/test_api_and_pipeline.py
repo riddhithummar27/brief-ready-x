@@ -502,6 +502,8 @@ def test_master_spec_lifecycle_council_clarify_duplicate_and_reports(client):
         json={"answers": [{"question_id": first_q["id"], "client_answer": "Use Stripe USD only."}]},
     )
     assert pub_submit.status_code == 200
+    assert pub_submit.json()["brief_regenerated"] is True
+    assert isinstance(pub_submit.json()["completeness_score"], int)
 
     # 5. Regenerate brief after clarification
     regen_res = client.post(f"/api/projects/{pid}/brief/regenerate", headers=headers)
@@ -509,6 +511,8 @@ def test_master_spec_lifecycle_council_clarify_duplicate_and_reports(client):
     assert len(regen_res.json()["project"]["brief_sections"]) == 19
 
     # 6. Specialized report exports (clarification, checklist, risk)
+    import pymupdf as fitz
+
     for rtype in ("clarification", "checklist", "risk"):
         md_res = client.post(
             f"/api/projects/{pid}/export",
@@ -523,6 +527,12 @@ def test_master_spec_lifecycle_council_clarify_duplicate_and_reports(client):
         )
         assert pdf_res.status_code == 200
         assert pdf_res.content[:4] == b"%PDF"
+        if rtype == "clarification":
+            pdf_doc = fitz.open(stream=pdf_res.content, filetype="pdf")
+            pdf_text = "\n".join(p.get_text("text") for p in pdf_doc)
+            pdf_doc.close()
+            assert "Client Clarification Questions" in pdf_text
+            assert "/clarify/" in pdf_text
 
     # 7. Delete a question on duplicate project
     dup_q_id = dup_detail["client_questions"][0]["id"]

@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Copy, Link2, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Check, Copy, Download, Link2, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { Badge, Button, Card, Input, PriorityBadge, Textarea } from "@/components/ui/primitives";
 import { api } from "@/lib/api";
@@ -17,6 +17,7 @@ export default function ClientQuestionsPage({ params }: { params: { id: string }
   const [copied, setCopied] = useState(false);
   const [sharePath, setSharePath] = useState<string | null>(null);
   const [regenerating, setRegenerating] = useState(false);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [newQ, setNewQ] = useState({
     question_text: "",
@@ -120,6 +121,32 @@ export default function ClientQuestionsPage({ params }: { params: { id: string }
     }
   };
 
+  const handleDownloadQuestionsPdf = async () => {
+    setDownloadingPdf(true);
+    try {
+      const { blob, filename } = await api.exportBrief(params.id, "pdf", false, "clarification");
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+      pushToast({
+        title: "Client Questions PDF Downloaded",
+        description: `Send ${filename} directly to your client (includes the online reply link).`,
+        variant: "success",
+      });
+    } catch (err) {
+      pushToast({
+        title: "PDF export failed",
+        description: err instanceof Error ? err.message : "Error",
+        variant: "error",
+      });
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
+
   const copyAllQuestions = () => {
     const text = questions
       .map(
@@ -141,6 +168,15 @@ export default function ClientQuestionsPage({ params }: { params: { id: string }
       subtitle="Prioritized stakeholder questions, public client sharing, and brief regeneration"
       actions={
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            className="bg-[#172443] hover:bg-[#315EF5] text-white"
+            onClick={handleDownloadQuestionsPdf}
+            disabled={downloadingPdf || questions.length === 0}
+          >
+            <Download className="w-3.5 h-3.5" />
+            {downloadingPdf ? "Preparing PDF..." : "Download Questions PDF"}
+          </Button>
           <Button size="sm" variant="outline" onClick={handleShareLink}>
             <Link2 className="w-3.5 h-3.5 text-[#315EF5]" /> Share Client Link
           </Button>

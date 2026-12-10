@@ -303,6 +303,29 @@ export function AnalysisWorkspace({
     pushToast({ title: "Copied brief overview to clipboard", variant: "success" });
   };
 
+  const handleDownloadQuestionsPdf = async () => {
+    try {
+      const { blob, filename } = await api.exportBrief(projectId, "pdf", false, "clarification");
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+      pushToast({
+        title: "Client Questions PDF Downloaded",
+        description: `Send ${filename} to your client (includes the online reply link).`,
+        variant: "success",
+      });
+    } catch (err) {
+      pushToast({
+        title: "Questions PDF failed",
+        description: err instanceof Error ? err.message : "Error",
+        variant: "error",
+      });
+    }
+  };
+
   if (isLoading) {
     return (
       <AppShell title="Loading Workspace...">
@@ -343,6 +366,9 @@ export function AnalysisWorkspace({
         <div className="flex items-center gap-2">
           <Button size="sm" variant="outline" onClick={handleCopySummary}>
             <Copy className="w-3.5 h-3.5" /> Copy
+          </Button>
+          <Button size="sm" variant="outline" onClick={handleDownloadQuestionsPdf}>
+            <HelpCircle className="w-3.5 h-3.5 text-[#315EF5]" /> Questions PDF
           </Button>
           <Link href={`/projects/${project.id}/brief`}>
             <Button size="sm" variant="outline">

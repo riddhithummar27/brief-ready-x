@@ -180,6 +180,9 @@ export const api = {
   ) =>
     request<{
       updated_count: number;
+      updated_requirements_count?: number;
+      brief_regenerated?: boolean;
+      completeness_score?: number | null;
       project_id: string;
       project_name: string;
       category: string;

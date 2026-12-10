@@ -6,7 +6,7 @@ import html
 import io
 import json
 import re
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import docx
 from docx.shared import Inches, Pt, RGBColor
@@ -311,7 +311,184 @@ def build_specialized_report_markdown(detail: Dict[str, Any], report_type: str) 
     return "\n".join(lines)
 
 
-def build_specialized_report_pdf(detail: Dict[str, Any], report_type: str) -> bytes:
+def build_clarification_pdf_bytes(detail: Dict[str, Any], share_url: Optional[str] = None) -> bytes:
+    """Generate a clean, client-ready Clarification Questionnaire PDF with answer boxes and online portal link."""
+    proj = detail["project"]
+    qs = list(detail.get("client_questions") or [])
+    prio_rank = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+    qs.sort(key=lambda q: prio_rank.get((q.get("priority") or "medium").lower(), 2))
+
+    pending_count = sum(1 for q in qs if (q.get("status") or "pending") != "answered")
+
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buf,
+        pagesize=LETTER,
+        topMargin=0.65 * inch,
+        bottomMargin=0.65 * inch,
+        leftMargin=0.65 * inch,
+        rightMargin=0.65 * inch,
+    )
+    styles = getSampleStyleSheet()
+    banner_title = ParagraphStyle(
+        "CQBannerTitle",
+        parent=styles["Heading1"],
+        fontName="Helvetica-Bold",
+        fontSize=16,
+        leading=20,
+        textColor=colors.white,
+        spaceAfter=4,
+    )
+    banner_sub = ParagraphStyle(
+        "CQBannerSub",
+        parent=styles["BodyText"],
+        fontName="Helvetica",
+        fontSize=9.5,
+        leading=13,
+        textColor=colors.HexColor("#EAF0FF"),
+    )
+    h2 = ParagraphStyle(
+        "CQH2",
+        parent=styles["Heading2"],
+        fontName="Helvetica-Bold",
+        fontSize=12,
+        textColor=colors.HexColor("#172443"),
+        spaceBefore=10,
+        spaceAfter=6,
+    )
+    body = ParagraphStyle(
+        "CQBody",
+        parent=styles["BodyText"],
+        fontName="Helvetica",
+        fontSize=9.5,
+        leading=13.5,
+        textColor=colors.HexColor("#20283A"),
+    )
+    muted = ParagraphStyle(
+        "CQMuted",
+        parent=styles["BodyText"],
+        fontName="Helvetica",
+        fontSize=8.5,
+        leading=12,
+        textColor=colors.HexColor("#555F72"),
+    )
+
+    story: List[Any] = []
+
+    banner_tbl = Table(
+        [
+            [
+                Paragraph(f"{html.escape(proj['name'])} &mdash; Client Clarification Questions", banner_title),
+            ],
+            [
+                Paragraph(
+                    f"BriefReady X Questionnaire &bull; Category: {html.escape(proj.get('category', 'Software'))} "
+                    f"&bull; Total Questions: {len(qs)} ({pending_count} pending)",
+                    banner_sub,
+                )
+            ],
+        ],
+        colWidths=[7.2 * inch],
+    )
+    banner_tbl.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#172443")),
+                ("TOPPADDING", (0, 0), (-1, 0), 12),
+                ("BOTTOMPADDING", (0, -1), (-1, -1), 12),
+                ("LEFTPADDING", (0, 0), (-1, -1), 14),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 14),
+            ]
+        )
+    )
+    story.append(banner_tbl)
+    story.append(Spacer(1, 10))
+
+    intro_text = (
+        "Our AI Requirement Intelligence scan identified the questions below so engineering can lock down "
+        "scope without assumptions. Please reply with your decisions directly, or answer online in 1 click:"
+    )
+    portal_rows: List[List[Any]] = [[Paragraph(intro_text, body)]]
+    if share_url:
+        safe_url = html.escape(share_url)
+        portal_rows.append(
+            [
+                Paragraph(
+                    f'<b>Answer Online (No Sign-In Required):</b> <link href="{safe_url}" color="#315EF5"><u>{safe_url}</u></link>',
+                    body,
+                )
+            ]
+        )
+    portal_tbl = Table(portal_rows, colWidths=[7.2 * inch])
+    portal_tbl.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#EAF0FF")),
+                ("BOX", (0, 0), (-1, -1), 0.75, colors.HexColor("#C4C5D8")),
+                ("PADDING", (0, 0), (-1, -1), 10),
+            ]
+        )
+    )
+    story.append(portal_tbl)
+    story.append(Spacer(1, 10))
+
+    if not qs:
+        story.append(Paragraph("No open clarification questions for this project.", body))
+    else:
+        story.append(Paragraph("Prioritized Client Questions", h2))
+        for idx, q in enumerate(qs, start=1):
+            prio = (q.get("priority") or "medium").upper()
+            status_lbl = (q.get("status") or "pending").upper()
+            rel = f" &bull; Related: {html.escape(q['related_requirement_code'])}" if q.get("related_requirement_code") else ""
+            reason = html.escape(q.get("reason") or "Required to confirm implementation scope.")
+            q_text = html.escape(q.get("question_text") or "")
+            ans = (q.get("client_answer") or "").strip()
+
+            header_line = f"<b>Q{idx}. [{prio}]</b>{rel} &bull; Status: {status_lbl}"
+            ans_html = (
+                f"<b>Client Answer:</b> {html.escape(ans)}"
+                if ans
+                else "<b>Client Answer / Decision:</b><br/><br/>________________________________________________________________________________"
+            )
+            ans_bg = colors.HexColor("#E6F7F1") if ans else colors.HexColor("#F7F8FA")
+
+            q_card = Table(
+                [
+                    [Paragraph(header_line, muted)],
+                    [Paragraph(f"<b>{q_text}</b>", body)],
+                    [Paragraph(f"<i>Why it matters:</i> {reason}", muted)],
+                    [Paragraph(ans_html, body)],
+                ],
+                colWidths=[7.2 * inch],
+            )
+            q_card.setStyle(
+                TableStyle(
+                    [
+                        ("BOX", (0, 0), (-1, -1), 0.75, colors.HexColor("#E2E6F0")),
+                        ("BACKGROUND", (0, 0), (-1, 2), colors.white),
+                        ("BACKGROUND", (0, 3), (-1, 3), ans_bg),
+                        ("LINEABOVE", (0, 3), (-1, 3), 0.5, colors.HexColor("#E2E6F0")),
+                        ("LEFTPADDING", (0, 0), (-1, -1), 10),
+                        ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+                        ("TOPPADDING", (0, 0), (-1, -1), 6),
+                        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                    ]
+                )
+            )
+            story.append(q_card)
+            story.append(Spacer(1, 8))
+
+    doc.build(story)
+    return buf.getvalue()
+
+
+def build_specialized_report_pdf(
+    detail: Dict[str, Any],
+    report_type: str,
+    share_url: Optional[str] = None,
+) -> bytes:
+    if report_type == "clarification":
+        return build_clarification_pdf_bytes(detail, share_url=share_url)
     md_text = build_specialized_report_markdown(detail, report_type)
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=LETTER, topMargin=0.7 * inch, bottomMargin=0.7 * inch)
@@ -339,13 +516,14 @@ def generate_export(
     fmt: str,
     include_original_request: bool = True,
     report_type: str = "brief",
+    share_url: Optional[str] = None,
 ) -> Tuple[bytes, str, str]:
     """Return (file_bytes, media_type, filename)."""
     slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", detail["project"]["name"].lower()).strip("-") or "project-brief"
     if report_type != "brief":
         suffix = f"-{report_type}"
         if fmt == "pdf":
-            return build_specialized_report_pdf(detail, report_type), "application/pdf", f"{slug}{suffix}.pdf"
+            return build_specialized_report_pdf(detail, report_type, share_url=share_url), "application/pdf", f"{slug}{suffix}.pdf"
         md = build_specialized_report_markdown(detail, report_type)
         if fmt == "txt":
             txt = re.sub(r"^#{1,6}\s*", "", md, flags=re.MULTILINE).replace("**", "").replace("`", "")

@@ -1415,26 +1415,93 @@ class BriefRepository:
 
     def submit_public_clarification_answers(self, project_id: str, answers: List[Dict[str, str]]) -> Dict[str, Any]:
         bundle = self.get_public_clarification_bundle(project_id)
-        valid_ids = {q["id"] for q in bundle["questions"]}
+        q_map = {q["id"]: q for q in bundle["questions"]}
         now = _utc_now()
         updated_count = 0
+        answered_pairs: List[tuple[Dict[str, Any], str]] = []
+
         if self.use_supabase:
+            proj_res = self._supabase.table("projects").select("id,owner_session_id,user_id").eq("id", project_id).execute()
+            proj_meta = proj_res.data[0] if proj_res.data else {}
+            owner_actor = {
+                "session_id": proj_meta.get("owner_session_id") or "",
+                "user_id": proj_meta.get("user_id"),
+                "authenticated": False,
+            }
             for item in answers:
-                if item["question_id"] in valid_ids and item["client_answer"].strip():
+                ans = (item.get("client_answer") or "").strip()
+                qid = item.get("question_id")
+                if qid in q_map and ans:
                     self._supabase.table("client_questions").update(
-                        {"client_answer": item["client_answer"].strip(), "status": "answered", "updated_at": now}
-                    ).eq("id", item["question_id"]).eq("project_id", project_id).execute()
+                        {"client_answer": ans, "status": "answered", "updated_at": now}
+                    ).eq("id", qid).eq("project_id", project_id).execute()
                     updated_count += 1
+                    answered_pairs.append((q_map[qid], ans))
         else:
             with self._conn() as conn:
+                p_row = conn.execute(
+                    "SELECT id, owner_session_id, user_id FROM projects WHERE id = ?",
+                    (project_id,),
+                ).fetchone()
+                proj_meta = dict(p_row) if p_row else {}
+                owner_actor = {
+                    "session_id": proj_meta.get("owner_session_id") or "",
+                    "user_id": proj_meta.get("user_id"),
+                    "authenticated": False,
+                }
                 for item in answers:
-                    if item["question_id"] in valid_ids and item["client_answer"].strip():
+                    ans = (item.get("client_answer") or "").strip()
+                    qid = item.get("question_id")
+                    if qid in q_map and ans:
                         conn.execute(
                             "UPDATE client_questions SET client_answer = ?, status = 'answered', updated_at = ? WHERE id = ? AND project_id = ?",
-                            (item["client_answer"].strip(), now, item["question_id"], project_id),
+                            (ans, now, qid, project_id),
                         )
                         updated_count += 1
-        return {"updated_count": updated_count, **self.get_public_clarification_bundle(project_id)}
+                        answered_pairs.append((q_map[qid], ans))
+
+        updated_requirements_count = 0
+        completeness_score = None
+        brief_regenerated = False
+        if updated_count > 0 and proj_meta:
+            # Auto-update linked requirements based on the client's submitted answers
+            detail = self.get_project_detail(project_id, owner_actor)
+            reqs = detail["requirements"]
+            for q_obj, ans in answered_pairs:
+                rel_code = (q_obj.get("related_requirement_code") or "").strip().upper()
+                if not rel_code:
+                    continue
+                for r in reqs:
+                    if (r.get("code") or "").strip().upper() == rel_code:
+                        next_cls = (
+                            "confirmed"
+                            if r.get("classification") in ("unclear", "missing")
+                            else r.get("classification", "confirmed")
+                        )
+                        self.update_requirement(
+                            r["id"],
+                            owner_actor,
+                            {
+                                "status": "resolved",
+                                "classification": next_cls,
+                                "clarification": f"Client answered: {ans}",
+                            },
+                        )
+                        updated_requirements_count += 1
+                        break
+
+            self._recompute_project_completeness(project_id, owner_actor)
+            updated_proj = self.regenerate_brief(project_id, owner_actor)
+            completeness_score = updated_proj.get("completeness_score")
+            brief_regenerated = True
+
+        return {
+            "updated_count": updated_count,
+            "updated_requirements_count": updated_requirements_count,
+            "brief_regenerated": brief_regenerated,
+            "completeness_score": completeness_score,
+            **self.get_public_clarification_bundle(project_id),
+        }
 
     def update_risk(self, risk_id: str, actor: dict, updates: Dict[str, Any]) -> Dict[str, Any]:
         if self.use_supabase:

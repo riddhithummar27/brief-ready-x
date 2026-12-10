@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response
 
-from app.core.security import get_actor_context
+from app.core.security import create_clarification_share_token, get_actor_context
 from app.db.repository import BriefRepository, get_repository
 from app.schemas.analysis import BriefUpdateRequest, ExportRequest, VersionCreateRequest
 from app.services.export_service import generate_export
@@ -91,17 +91,24 @@ async def regenerate_project_brief(
 
 @router.post("/projects/{project_id}/export")
 async def export_project_brief(
+    request: Request,
     project_id: str,
     body: ExportRequest,
     actor: dict = Depends(get_actor_context),
     repo: BriefRepository = Depends(get_repository),
 ):
     detail = repo.get_project_detail(project_id, actor)
+    share_url = None
+    if body.report_type == "clarification":
+        token = create_clarification_share_token(project_id)
+        origin = (request.headers.get("origin") or "http://localhost:3000").rstrip("/")
+        share_url = f"{origin}/clarify/{token}"
     file_bytes, media_type, filename = generate_export(
         detail,
         fmt=body.format.value,
         include_original_request=body.include_original_request,
         report_type=body.report_type,
+        share_url=share_url,
     )
     repo.add_activity(project_id, actor, "brief_exported", f"Exported brief as {body.format.value.upper()}", filename)
     return Response(
