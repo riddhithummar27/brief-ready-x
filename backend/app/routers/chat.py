@@ -122,11 +122,11 @@ async def scan_attachment_in_chat(
             f"\n{clean_note}" if clean_note else ""
         )
         reply_text = (
-            f"Scanned **{doc.filename}** ({doc.source_type}) and created full X-Ray project "
-            f"**{new_proj['name']}** (`{new_proj['completeness_score']}%` complete).\n\n"
-            f"- **Confirmed:** {len(saved['requirements'])} total requirements analyzed across X-Ray categories\n"
-            f"- **Client Questions:** {len(saved['client_questions'])} prioritized questions generated\n"
-            f"- **Risks Flagged:** {len(saved['risks'])}\n\n"
+            f"Scanned {doc.filename} ({doc.source_type}) and created full X-Ray project "
+            f"{new_proj['name']} ({new_proj['completeness_score']}% complete).\n\n"
+            f"• Requirements Analyzed: {len(saved['requirements'])} across X-Ray categories\n"
+            f"• Client Questions: {len(saved['client_questions'])} prioritized questions generated\n"
+            f"• Risks Flagged: {len(saved['risks'])}\n\n"
             f"Open workspace: /projects/{new_proj['id']}"
         )
         user_msg = repo.append_chat_message(conv["id"], project_id, "user", user_text)

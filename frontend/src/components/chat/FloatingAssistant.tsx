@@ -45,6 +45,83 @@ function isImageFilename(name: string): boolean {
   );
 }
 
+function renderInlineFormatted(text: string): React.ReactNode {
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return (
+        <strong key={idx} className="font-semibold text-[#172443] dark:text-white">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      return (
+        <span
+          key={idx}
+          className="font-mono text-xs px-1.5 py-0.5 rounded bg-[#EAF0FF] text-[#172443] dark:bg-[#23335A] dark:text-[#58C8E8]"
+        >
+          {part.slice(1, -1)}
+        </span>
+      );
+    }
+    // Strip any stray lone asterisks left by malformed markdown
+    return part.replace(/\*/g, "");
+  });
+}
+
+function FormattedAssistantText({ content }: { content: string }) {
+  const lines = content.replace(/\r\n/g, "\n").split("\n");
+  return (
+    <div className="space-y-1.5 text-sm leading-relaxed">
+      {lines.map((rawLine, idx) => {
+        const trimmed = rawLine.trim();
+        if (!trimmed) {
+          return <div key={idx} className="h-1" />;
+        }
+
+        // Heading lines (#, ##, ###)
+        const headingMatch = /^#{1,6}\s+(.*)$/.exec(trimmed);
+        if (headingMatch) {
+          return (
+            <p key={idx} className="font-semibold text-[#172443] dark:text-white pt-1">
+              {renderInlineFormatted(headingMatch[1])}
+            </p>
+          );
+        }
+
+        // Bullet lines (*, -, •)
+        const bulletMatch = /^(?:[-*•])\s+(.*)$/.exec(trimmed);
+        if (bulletMatch) {
+          return (
+            <div key={idx} className="flex items-start gap-2 pl-1">
+              <span className="text-[#315EF5] dark:text-[#58C8E8] font-bold leading-5 select-none">
+                &bull;
+              </span>
+              <span className="flex-1">{renderInlineFormatted(bulletMatch[1])}</span>
+            </div>
+          );
+        }
+
+        // Numbered list lines (1. ...)
+        const numMatch = /^(\d+[.)])\s+(.*)$/.exec(trimmed);
+        if (numMatch) {
+          return (
+            <div key={idx} className="flex items-start gap-2 pl-1">
+              <span className="font-mono text-xs font-semibold text-[#315EF5] dark:text-[#58C8E8] pt-0.5 shrink-0">
+                {numMatch[1]}
+              </span>
+              <span className="flex-1">{renderInlineFormatted(numMatch[2])}</span>
+            </div>
+          );
+        }
+
+        return <p key={idx}>{renderInlineFormatted(trimmed)}</p>;
+      })}
+    </div>
+  );
+}
+
 export function FloatingAssistant({ embedded = false }: { embedded?: boolean }) {
   const pathname = usePathname();
   const queryClient = useQueryClient();
@@ -423,13 +500,17 @@ export function FloatingAssistant({ embedded = false }: { embedded?: boolean }) 
             >
               <div
                 className={cn(
-                  "max-w-[90%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap",
+                  "max-w-[90%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed",
                   m.role === "user"
-                    ? "bg-[#315EF5] text-white rounded-br-sm"
+                    ? "bg-[#315EF5] text-white rounded-br-sm whitespace-pre-wrap"
                     : "bg-white dark:bg-[#172443] border border-[#E2E6F0] dark:border-[#232F4F] text-[#20283A] dark:text-white rounded-bl-sm shadow-sm"
                 )}
               >
-                {m.content}
+                {m.role === "assistant" ? (
+                  <FormattedAssistantText content={m.content} />
+                ) : (
+                  m.content
+                )}
               </div>
 
               {m.role === "assistant" && (

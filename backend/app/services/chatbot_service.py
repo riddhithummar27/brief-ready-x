@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Any, Dict, Optional
 
 from fastapi import HTTPException
@@ -14,6 +15,24 @@ from app.schemas.analysis import BriefSection, ProposedAction
 from app.services.gemini_client import generate_chat_json
 
 logger = logging.getLogger("briefready.chatbot")
+
+
+def _clean_reply_formatting(text: str) -> str:
+    """Remove raw markdown symbols (#, **, *, `) so chat replies stay clean and readable."""
+    cleaned = (text or "").replace("\r\n", "\n")
+    out_lines = []
+    for line in cleaned.split("\n"):
+        # Remove markdown heading prefixes (#, ##, ###)
+        line = re.sub(r"^\s*#{1,6}\s+", "", line)
+        # Normalize markdown bullets (- item or * item) to a clean bullet symbol
+        line = re.sub(r"^\s*[-*]\s+", "• ", line)
+        # Strip bold/italic asterisks and inline code backticks
+        line = line.replace("**", "").replace("__", "").replace("`", "")
+        line = re.sub(r"(?<!\w)\*(?!\s)", "", line)
+        line = re.sub(r"(?<!\s)\*(?!\w)", "", line)
+        out_lines.append(line.rstrip())
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out_lines)).strip()
+
 
 SUPPORTED_CHAT_ACTIONS = frozenset(
     {
@@ -104,6 +123,8 @@ async def handle_chat_turn(
         "Answer strictly based on the supplied project context and any attached scanned document/image text. "
         "Never pretend an unprovided client decision has been made. "
         "Cite requirement codes (e.g., REQ-001) and exact source quotes when explaining classifications, contradictions, risks, or dependencies. "
+        "Formatting rules: write clean, readable prose using short titled lines, numbered items (1., 2.), or bullet points (•). "
+        "Do NOT output raw Markdown symbols like #, ##, ###, **, *, or backticks (`) in the reply. "
         "If an attached file (photo, PDF, DOCX, or TXT) is supplied, clearly summarize what was scanned, classify key findings into Confirmed / Unclear / Missing / Contradictions, "
         "and if appropriate include a `proposed_action` so the user can add requirements, questions, deliverables, or brief updates in 1 click."
     )
@@ -128,7 +149,7 @@ USER MESSAGE:
 
 Return JSON with this exact schema:
 {{
-  "reply": "Clear, helpful markdown-formatted response grounded in the project context.",
+  "reply": "Clear, structured plain-text response grounded in the project context (use clean • bullets or 1. numbered lists, with NO markdown #, **, *, or backticks).",
   "proposed_action": null | {{
     "action_type": "add_requirement | update_requirement | create_question | add_deliverable | resolve_decision | improve_brief_section",
     "summary": "Human-readable preview of what will change if the user clicks Confirm",
@@ -149,7 +170,8 @@ Return JSON with this exact schema:
 }}
 """
     ai_json = await generate_chat_json(system_instruction, prompt)
-    reply_text = str(ai_json.get("reply") or "I analyzed your project context, please refine your question.")
+    raw_reply = str(ai_json.get("reply") or "I analyzed your project context, please refine your question.")
+    reply_text = _clean_reply_formatting(raw_reply)
     proposed_raw = ai_json.get("proposed_action")
     validated_proposed: Optional[Dict[str, Any]] = None
     if isinstance(proposed_raw, dict) and proposed_raw.get("action_type") in SUPPORTED_CHAT_ACTIONS:
