@@ -1,0 +1,346 @@
+"""Strict Pydantic v2 schemas for the 9-stage AI Intelligence Engine and REST API."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from enum import Enum
+from typing import Any, Dict, List, Optional
+
+from pydantic import BaseModel, Field, field_validator
+
+
+class RequirementClassification(str, Enum):
+    CONFIRMED = "confirmed"
+    UNCLEAR = "unclear"
+    MISSING = "missing"
+    CONTRADICTORY = "contradictory"
+
+
+class PriorityLevel(str, Enum):
+    CRITICAL = "critical"
+    HIGH = "high"
+    MEDIUM = "medium"
+    LOW = "low"
+
+
+class RequirementStatus(str, Enum):
+    OPEN = "open"
+    RESOLVED = "resolved"
+    NEEDS_REVIEW = "needs_review"
+    ARCHIVED = "archived"
+
+
+class DeliverableCategory(str, Enum):
+    FRONTEND = "Frontend"
+    BACKEND = "Backend"
+    DATABASE = "Database"
+    INTEGRATIONS = "Integrations"
+    SECURITY = "Security"
+    TESTING = "Testing"
+    DEPLOYMENT = "Deployment"
+    DOCUMENTATION = "Documentation"
+
+
+class DeliverableOrigin(str, Enum):
+    EXPLICITLY_REQUESTED = "explicitly_requested"
+    AI_SUGGESTED = "ai_suggested"
+    USER_ADDED = "user_added"
+
+
+class RiskSeverity(str, Enum):
+    CRITICAL = "critical"
+    HIGH = "high"
+    MEDIUM = "medium"
+    LOW = "low"
+
+
+class DependencyType(str, Enum):
+    FUNCTIONAL = "functional"
+    TECHNICAL = "technical"
+    INTEGRATION = "integration"
+    BLOCKER = "blocker"
+
+
+class DependencyOrigin(str, Enum):
+    EXPLICIT = "explicit"
+    AI_INFERRED = "ai_inferred"
+
+
+class AnalysisDepth(str, Enum):
+    RAPID = "rapid"
+    STANDARD = "standard"
+    DEEP = "deep"
+
+
+class ExportFormat(str, Enum):
+    PDF = "pdf"
+    DOCX = "docx"
+    JSON = "json"
+    MARKDOWN = "markdown"
+    TXT = "txt"
+
+
+class EvidenceItem(BaseModel):
+    id: Optional[str] = None
+    quote: str = Field(..., min_length=1)
+    start_offset: Optional[int] = None
+    end_offset: Optional[int] = None
+    verified_in_source: bool = False
+    verification_note: str = ""
+
+
+class RequirementItem(BaseModel):
+    id: str = Field(..., description="Unique requirement ID or code like REQ-001")
+    code: Optional[str] = None
+    title: str = Field(..., min_length=2, max_length=200)
+    description: str = Field(..., min_length=4)
+    requirement_type: str = Field(default="functional")
+    classification: RequirementClassification
+    evidence: List[EvidenceItem] = Field(default_factory=list)
+    reasoning: str = Field(..., min_length=4)
+    priority: PriorityLevel = PriorityLevel.MEDIUM
+    confidence: float = Field(default=0.8, ge=0.0, le=1.0)
+    clarification: str = ""
+    status: RequirementStatus = RequirementStatus.OPEN
+    related_requirement_codes: List[str] = Field(default_factory=list)
+    conflict_pair_quote: Optional[str] = None
+    evidence_verified: bool = False
+
+    @field_validator("confidence")
+    @classmethod
+    def round_confidence(cls, v: float) -> float:
+        return round(float(v), 2)
+
+
+class RequirementsBucket(BaseModel):
+    confirmed: List[RequirementItem] = Field(default_factory=list)
+    unclear: List[RequirementItem] = Field(default_factory=list)
+    missing: List[RequirementItem] = Field(default_factory=list)
+    contradictory: List[RequirementItem] = Field(default_factory=list)
+
+
+class DeliverableItem(BaseModel):
+    id: Optional[str] = None
+    title: str = Field(..., min_length=2, max_length=200)
+    description: str = ""
+    category: DeliverableCategory = DeliverableCategory.FRONTEND
+    source_origin: DeliverableOrigin = DeliverableOrigin.AI_SUGGESTED
+    priority: PriorityLevel = PriorityLevel.MEDIUM
+    completed: bool = False
+    related_requirement_code: Optional[str] = None
+
+
+class ClientQuestionItem(BaseModel):
+    id: Optional[str] = None
+    question_text: str = Field(..., min_length=5)
+    reason: str = ""
+    related_requirement_code: Optional[str] = None
+    priority: PriorityLevel = PriorityLevel.HIGH
+    expected_response_type: str = "decision"
+    status: str = "pending"
+    client_answer: str = ""
+
+
+class RiskItem(BaseModel):
+    id: Optional[str] = None
+    name: str = Field(..., min_length=2, max_length=200)
+    category: str = "scope_expansion"
+    severity: RiskSeverity = RiskSeverity.MEDIUM
+    reason: str = ""
+    potential_impact: str = ""
+    recommended_action: str = ""
+    related_requirement_code: Optional[str] = None
+    is_source_supported: bool = False
+    status: str = "open"
+
+
+class DependencyItem(BaseModel):
+    id: Optional[str] = None
+    source_node: str = Field(..., min_length=2)
+    target_node: str = Field(..., min_length=2)
+    dependency_type: DependencyType = DependencyType.TECHNICAL
+    origin: DependencyOrigin = DependencyOrigin.AI_INFERRED
+    explanation: str = ""
+    is_blocker: bool = False
+
+
+class CompletenessCategoryScore(BaseModel):
+    category: str
+    score: int = Field(..., ge=0, le=100)
+    weight: float
+    details: str
+    missing_items: List[str] = Field(default_factory=list)
+
+
+class CompletenessReport(BaseModel):
+    score: int = Field(..., ge=0, le=100)
+    explanation: str
+    categories: List[CompletenessCategoryScore] = Field(default_factory=list)
+    recommended_next_actions: List[str] = Field(default_factory=list)
+
+
+class BriefSection(BaseModel):
+    id: str
+    title: str
+    content: str
+    order: int
+
+
+class AgentCouncilMember(BaseModel):
+    agent_id: str
+    name: str
+    role: str
+    status: str = "completed"
+    findings_count: int = 0
+    summary: str
+    highlights: List[str] = Field(default_factory=list)
+    validation_note: str = ""
+    duration_seconds: float = 0.0
+
+
+class StructuredAnalysisOutput(BaseModel):
+    """Complete validated output produced by the 9-stage intelligence pipeline."""
+
+    project_name: str
+    project_summary: str
+    original_request: str
+    requirements: RequirementsBucket
+    deliverables: List[DeliverableItem] = Field(default_factory=list)
+    client_questions: List[ClientQuestionItem] = Field(default_factory=list)
+    risks: List[RiskItem] = Field(default_factory=list)
+    dependencies: List[DependencyItem] = Field(default_factory=list)
+    completeness: CompletenessReport
+    brief_sections: List[BriefSection] = Field(default_factory=list)
+    agent_council: List[AgentCouncilMember] = Field(default_factory=list)
+    stage_timings: Dict[str, float] = Field(default_factory=dict)
+
+
+# ---- Request / Mutation DTOs ----
+
+class ProjectCreateRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=160)
+    category: str = Field(default="Web Application", max_length=80)
+    summary: str = Field(default="", max_length=2000)
+
+
+class ProjectUpdateRequest(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=2, max_length=160)
+    status: Optional[str] = Field(default=None, pattern="^(active|analyzed|draft|archived)$")
+
+
+class AnalyzeTextRequest(BaseModel):
+    project_name: str = Field(..., min_length=2, max_length=160)
+    project_category: str = Field(default="Web Application", max_length=80)
+    request_text: str = Field(..., min_length=15, max_length=80_000)
+    additional_context: str = Field(default="", max_length=10_000)
+    analysis_depth: AnalysisDepth = AnalysisDepth.STANDARD
+
+
+class RequirementCreateRequest(BaseModel):
+    title: str = Field(..., min_length=2, max_length=200)
+    description: str = Field(..., min_length=3)
+    requirement_type: str = "functional"
+    classification: RequirementClassification = RequirementClassification.CONFIRMED
+    priority: PriorityLevel = PriorityLevel.MEDIUM
+    reasoning: str = "Added manually by project lead."
+    clarification: str = ""
+    evidence_quote: Optional[str] = None
+
+
+class RequirementUpdateRequest(BaseModel):
+    title: Optional[str] = Field(default=None, min_length=2, max_length=200)
+    description: Optional[str] = None
+    classification: Optional[RequirementClassification] = None
+    priority: Optional[PriorityLevel] = None
+    status: Optional[RequirementStatus] = None
+    reasoning: Optional[str] = None
+    clarification: Optional[str] = None
+    confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+
+
+class DeliverableCreateRequest(BaseModel):
+    title: str = Field(..., min_length=2, max_length=200)
+    description: str = ""
+    category: DeliverableCategory = DeliverableCategory.FRONTEND
+    priority: PriorityLevel = PriorityLevel.MEDIUM
+    related_requirement_code: Optional[str] = None
+
+
+class DeliverableUpdateRequest(BaseModel):
+    title: Optional[str] = None
+    description: Optional[str] = None
+    category: Optional[DeliverableCategory] = None
+    priority: Optional[PriorityLevel] = None
+    completed: Optional[bool] = None
+
+
+class QuestionCreateRequest(BaseModel):
+    question_text: str = Field(..., min_length=5)
+    reason: str = ""
+    related_requirement_code: Optional[str] = None
+    priority: PriorityLevel = PriorityLevel.HIGH
+    expected_response_type: str = "decision"
+
+
+class QuestionUpdateRequest(BaseModel):
+    question_text: Optional[str] = None
+    reason: Optional[str] = None
+    priority: Optional[PriorityLevel] = None
+    status: Optional[str] = None
+    client_answer: Optional[str] = None
+
+
+class BriefUpdateRequest(BaseModel):
+    sections: List[BriefSection]
+    summary: Optional[str] = None
+    create_version: bool = False
+    change_summary: str = "Manual brief edit"
+
+
+class VersionCreateRequest(BaseModel):
+    change_summary: str = Field(default="Saved brief snapshot", min_length=2, max_length=300)
+
+
+class ProposedAction(BaseModel):
+    action_type: str = Field(
+        ...,
+        description="add_requirement | update_requirement | create_question | add_deliverable | resolve_decision | improve_brief_section",
+    )
+    summary: str
+    payload: Dict[str, Any] = Field(default_factory=dict)
+
+
+class ChatRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=4000)
+    conversation_id: Optional[str] = None
+    active_section: Optional[str] = None
+
+
+class ChatActionApplyRequest(BaseModel):
+    message_id: str
+    action: ProposedAction
+
+
+class ImpactPreviewRequest(BaseModel):
+    proposed_change: str = Field(..., min_length=5, max_length=1500)
+
+
+class ExportRequest(BaseModel):
+    format: ExportFormat = ExportFormat.PDF
+    include_original_request: bool = True
+    report_type: str = Field(default="brief", pattern="^(brief|clarification|checklist|risk)$")
+
+
+class PublicClarificationAnswer(BaseModel):
+    question_id: str
+    client_answer: str = Field(..., min_length=1, max_length=4000)
+
+
+class PublicClarificationSubmitRequest(BaseModel):
+    answers: List[PublicClarificationAnswer] = Field(..., min_length=1)
+
+
+class RiskUpdateRequest(BaseModel):
+    status: Optional[str] = None
+    recommended_action: Optional[str] = None
+    severity: Optional[RiskSeverity] = None

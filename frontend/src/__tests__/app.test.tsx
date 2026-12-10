@@ -1,0 +1,214 @@
+import React from "react";
+import { describe, expect, it, vi, beforeEach } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+
+// Mock next/navigation
+const pushMock = vi.fn();
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: pushMock }),
+  usePathname: () => "/projects/demo-123",
+}));
+
+// Mock API module
+vi.mock("@/lib/api", () => ({
+  api: {
+    loadDemoProject: vi.fn().mockResolvedValue({
+      project: { id: "demo-123", name: "NovaCart Demo" },
+    }),
+    analyzeProject: vi.fn().mockResolvedValue({
+      project: { id: "proj-456", name: "Custom App" },
+    }),
+    getProject: vi.fn().mockResolvedValue({
+      project: {
+        id: "demo-123",
+        name: "NovaCart E-Commerce Platform (Live Demo)",
+        category: "E-Commerce & SaaS",
+        summary: "Mobile-friendly storefront",
+        status: "analyzed",
+        is_demo: true,
+        completeness_score: 68,
+        completeness_explanation: "Rule-based readiness score",
+        completeness_breakdown: {
+          score: 68,
+          explanation: "Rule-based",
+          categories: [],
+          recommended_next_actions: ["Resolve REQ-201"],
+        },
+        brief_sections: [{ id: "sec-1", title: "1. Project Overview", content: "<p>Overview</p>", order: 1 }],
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      },
+      original_request: {
+        id: "req-1",
+        raw_text: "Users must create an account before purchasing. Also customers can buy without registering.",
+        additional_context: "",
+        analysis_depth: "standard",
+        source_type: "demo",
+        created_at: new Date().toISOString(),
+      },
+      latest_analysis: null,
+      requirements: [
+        {
+          id: "r1",
+          project_id: "demo-123",
+          code: "REQ-001",
+          title: "Account Creation",
+          description: "Users register before purchase",
+          requirement_type: "functional",
+          classification: "confirmed",
+          priority: "high",
+          confidence: 0.95,
+          reasoning: "Explicitly stated",
+          clarification: "",
+          status: "open",
+          related_requirement_codes: [],
+          evidence_verified: true,
+          evidence: [
+            {
+              quote: "Users must create an account before purchasing.",
+              start_offset: 0,
+              end_offset: 45,
+              verified_in_source: true,
+              verification_note: "Verified",
+            },
+          ],
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+      ],
+      deliverables: [
+        {
+          id: "d1",
+          project_id: "demo-123",
+          title: "Responsive Storefront",
+          description: "Storefront UI",
+          category: "Frontend",
+          source_origin: "explicitly_requested",
+          priority: "high",
+          completed: false,
+        },
+      ],
+      client_questions: [],
+      risks: [],
+      dependencies: [],
+      versions: [],
+    }),
+    updateRequirement: vi.fn().mockResolvedValue({ requirement: {} }),
+    updateDeliverable: vi.fn().mockResolvedValue({ deliverable: { completed: true } }),
+    getChatHistory: vi.fn().mockResolvedValue({
+      conversation: { id: "conv-1" },
+      messages: [],
+    }),
+    sendChatMessage: vi.fn().mockResolvedValue({
+      conversation: { id: "conv-1" },
+      message: {
+        id: "m-2",
+        conversation_id: "conv-1",
+        project_id: "demo-123",
+        role: "assistant",
+        content: "Payment gateway is missing because no processor was named.",
+        proposed_action: null,
+        action_applied: false,
+        created_at: new Date().toISOString(),
+      },
+    }),
+    exportBrief: vi.fn().mockResolvedValue({
+      blob: new Blob(["%PDF-1.4"], { type: "application/pdf" }),
+      filename: "novacart.pdf",
+      textPreview: "# NovaCart",
+    }),
+  },
+}));
+
+import LandingPage from "@/app/page";
+import NewAnalysisPage from "@/app/analyze/page";
+import { AnalysisWorkspace } from "@/components/workspace/AnalysisWorkspace";
+import DeliverablesPage from "@/app/projects/[id]/deliverables/page";
+import ExportCenterPage from "@/app/projects/[id]/export/page";
+import { FloatingAssistant } from "@/components/chat/FloatingAssistant";
+import { api } from "@/lib/api";
+
+function renderWithQuery(ui: React.ReactElement) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(<QueryClientProvider client={qc}>{ui}</QueryClientProvider>);
+}
+
+describe("BriefReady X Frontend Flows", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("renders landing page and launches Live Demo", async () => {
+    renderWithQuery(<LandingPage />);
+    expect(screen.getAllByText(/Clarity Before Complexity/i).length).toBeGreaterThan(0);
+    const demoBtns = screen.getAllByRole("button", { name: /Try Live Demo/i });
+    fireEvent.click(demoBtns[0]);
+    await waitFor(() => {
+      expect(api.loadDemoProject).toHaveBeenCalled();
+      expect(pushMock).toHaveBeenCalledWith("/projects/demo-123");
+    });
+  });
+
+  it("submits New Analysis form with example request", async () => {
+    renderWithQuery(<NewAnalysisPage />);
+    fireEvent.click(screen.getByRole("button", { name: /Load Example Request/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Analyze Requirements/i }));
+    await waitFor(() => {
+      expect(api.analyzeProject).toHaveBeenCalled();
+      expect(pushMock).toHaveBeenCalledWith("/projects/proj-456");
+    });
+  });
+
+  it("renders AnalysisWorkspace, allows requirement resolution & copy", async () => {
+    renderWithQuery(<AnalysisWorkspace projectId="demo-123" />);
+    await waitFor(() => {
+      expect(screen.getByText(/Account Creation/i)).toBeInTheDocument();
+    });
+    expect(screen.getByText(/Verified in source/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Resolve/i }));
+    await waitFor(() => {
+      expect(api.updateRequirement).toHaveBeenCalledWith("r1", { status: "resolved" });
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /^Copy$/i }));
+    expect(navigator.clipboard.writeText).toHaveBeenCalled();
+  });
+
+  it("toggles deliverable checklist completion", async () => {
+    renderWithQuery(<DeliverablesPage params={{ id: "demo-123" }} />);
+    await waitFor(() => {
+      expect(screen.getByText(/Responsive Storefront/i)).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByText(/Responsive Storefront/i));
+    await waitFor(() => {
+      expect(api.updateDeliverable).toHaveBeenCalledWith("d1", { completed: true });
+    });
+  });
+
+  it("sends message in BriefReady Assistant", async () => {
+    renderWithQuery(<FloatingAssistant embedded />);
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Ask BriefReady Assistant/i)).toBeInTheDocument();
+    });
+    const input = screen.getByLabelText(/Ask BriefReady Assistant/i);
+    fireEvent.change(input, { target: { value: "Why is payment missing?" } });
+    fireEvent.click(screen.getByRole("button", { name: /Send message/i }));
+    await waitFor(() => {
+      expect(api.sendChatMessage).toHaveBeenCalled();
+      expect(screen.getByText(/no processor was named/i)).toBeInTheDocument();
+    });
+  });
+
+  it("triggers PDF export from Export Center", async () => {
+    URL.createObjectURL = vi.fn(() => "blob:mock");
+    URL.revokeObjectURL = vi.fn();
+    renderWithQuery(<ExportCenterPage params={{ id: "demo-123" }} />);
+    const btn = await screen.findByRole("button", { name: /Export PDF/i });
+    fireEvent.click(btn);
+    await waitFor(() => {
+      expect(api.exportBrief).toHaveBeenCalledWith("demo-123", "pdf", true);
+    });
+  });
+});

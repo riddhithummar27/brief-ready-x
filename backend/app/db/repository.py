@@ -1,0 +1,1734 @@
+"""Database repository supporting Supabase PostgreSQL and zero-config local SQLite persistence."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import sqlite3
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from fastapi import HTTPException, status
+
+from app.core.config import get_settings
+from app.schemas.analysis import (
+    BriefSection,
+    CompletenessReport,
+    DeliverableItem,
+    ClientQuestionItem,
+    DependencyItem,
+    EvidenceItem,
+    RequirementClassification,
+    RequirementItem,
+    RequirementsBucket,
+    RequirementStatus,
+    RiskItem,
+    StructuredAnalysisOutput,
+)
+from app.services.analysis_pipeline import (
+    build_agent_council_report,
+    compute_completeness_report,
+    regenerate_brief_from_project_detail,
+)
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _new_uuid() -> str:
+    return str(uuid.uuid4())
+
+
+class BriefRepository:
+    """Unified persistence repository with Supabase PostgreSQL primary & SQLite fallback."""
+
+    def __init__(self) -> None:
+        settings = get_settings()
+        self.use_supabase = settings.is_supabase_configured
+        self._supabase = None
+        if self.use_supabase:
+            from supabase import create_client
+
+            self._supabase = create_client(settings.supabase_url, settings.supabase_service_role_key)
+        else:
+            db_path = Path(settings.local_db_path)
+            if not db_path.is_absolute():
+                db_path = Path(__file__).resolve().parents[2] / db_path
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+            self.sqlite_path = str(db_path)
+            self._init_sqlite()
+
+    @contextlib.contextmanager
+    def _conn(self):
+        conn = sqlite3.connect(self.sqlite_path, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON;")
+        try:
+            yield conn
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _init_sqlite(self) -> None:
+        with self._conn() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS projects (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT,
+                    owner_session_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    summary TEXT DEFAULT '',
+                    status TEXT DEFAULT 'active',
+                    is_demo INTEGER DEFAULT 0,
+                    completeness_score INTEGER DEFAULT 0,
+                    completeness_explanation TEXT DEFAULT '',
+                    completeness_breakdown TEXT DEFAULT '{}',
+                    brief_sections TEXT DEFAULT '[]',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS project_requests (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    raw_text TEXT NOT NULL,
+                    additional_context TEXT DEFAULT '',
+                    analysis_depth TEXT DEFAULT 'standard',
+                    source_type TEXT DEFAULT 'text',
+                    original_filename TEXT,
+                    file_size_bytes INTEGER,
+                    storage_path TEXT,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS analyses (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    request_id TEXT,
+                    model_used TEXT DEFAULT 'gemini-3.5-flash-lite',
+                    status TEXT DEFAULT 'completed',
+                    stage_timings TEXT DEFAULT '{}',
+                    raw_validated_payload TEXT DEFAULT '{}',
+                    error_message TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS requirements (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    analysis_id TEXT,
+                    code TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    description TEXT NOT NULL,
+                    requirement_type TEXT DEFAULT 'functional',
+                    classification TEXT NOT NULL,
+                    priority TEXT DEFAULT 'medium',
+                    confidence REAL DEFAULT 0.8,
+                    reasoning TEXT DEFAULT '',
+                    clarification TEXT DEFAULT '',
+                    status TEXT DEFAULT 'open',
+                    related_requirement_codes TEXT DEFAULT '[]',
+                    conflict_pair_quote TEXT,
+                    evidence_verified INTEGER DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS requirement_evidence (
+                    id TEXT PRIMARY KEY,
+                    requirement_id TEXT NOT NULL REFERENCES requirements(id) ON DELETE CASCADE,
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    quote TEXT NOT NULL,
+                    start_offset INTEGER,
+                    end_offset INTEGER,
+                    verified_in_source INTEGER DEFAULT 0,
+                    verification_note TEXT DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS deliverables (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    title TEXT NOT NULL,
+                    description TEXT DEFAULT '',
+                    category TEXT DEFAULT 'Frontend',
+                    source_origin TEXT DEFAULT 'ai_suggested',
+                    priority TEXT DEFAULT 'medium',
+                    completed INTEGER DEFAULT 0,
+                    related_requirement_code TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS client_questions (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    question_text TEXT NOT NULL,
+                    reason TEXT DEFAULT '',
+                    related_requirement_code TEXT,
+                    priority TEXT DEFAULT 'high',
+                    expected_response_type TEXT DEFAULT 'decision',
+                    status TEXT DEFAULT 'pending',
+                    client_answer TEXT DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS risks (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    name TEXT NOT NULL,
+                    category TEXT DEFAULT 'scope_expansion',
+                    severity TEXT DEFAULT 'medium',
+                    reason TEXT DEFAULT '',
+                    potential_impact TEXT DEFAULT '',
+                    recommended_action TEXT DEFAULT '',
+                    related_requirement_code TEXT,
+                    is_source_supported INTEGER DEFAULT 0,
+                    status TEXT DEFAULT 'open',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS dependencies (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    source_node TEXT NOT NULL,
+                    target_node TEXT NOT NULL,
+                    dependency_type TEXT DEFAULT 'technical',
+                    origin TEXT DEFAULT 'ai_inferred',
+                    explanation TEXT DEFAULT '',
+                    is_blocker INTEGER DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS brief_versions (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    version_number INTEGER NOT NULL,
+                    brief_snapshot TEXT NOT NULL,
+                    requirements_snapshot TEXT DEFAULT '[]',
+                    change_summary TEXT NOT NULL,
+                    created_by_user_id TEXT,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS chat_conversations (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    owner_session_id TEXT NOT NULL,
+                    title TEXT DEFAULT 'BriefReady Assistant',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS chat_messages (
+                    id TEXT PRIMARY KEY,
+                    conversation_id TEXT NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    proposed_action TEXT,
+                    action_applied INTEGER DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS project_activity (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    owner_session_id TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    detail TEXT DEFAULT '',
+                    severity TEXT DEFAULT 'info',
+                    is_read INTEGER DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+                """
+            )
+
+    def _assert_access(self, project: Dict[str, Any], actor: dict) -> None:
+        if project.get("is_demo"):
+            return
+        if actor.get("user_id") and project.get("user_id") == actor.get("user_id"):
+            return
+        if project.get("owner_session_id") == actor.get("session_id"):
+            return
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have access to this project.",
+        )
+
+    # ---- Project CRUD & Hydration ----
+
+    def create_empty_project(self, name: str, category: str, summary: str, actor: dict, is_demo: bool = False) -> Dict[str, Any]:
+        pid = _new_uuid()
+        now = _utc_now()
+        row = {
+            "id": pid,
+            "user_id": actor.get("user_id"),
+            "owner_session_id": actor["session_id"],
+            "name": name,
+            "category": category,
+            "summary": summary,
+            "status": "draft",
+            "is_demo": bool(is_demo),
+            "completeness_score": 0,
+            "completeness_explanation": "Project created. Run analysis to generate brief.",
+            "completeness_breakdown": {},
+            "brief_sections": [],
+            "created_at": now,
+            "updated_at": now,
+        }
+        if self.use_supabase:
+            self._supabase.table("projects").insert(row).execute()
+        else:
+            with self._conn() as conn:
+                conn.execute(
+                    """INSERT INTO projects (id, user_id, owner_session_id, name, category, summary, status, is_demo,
+                       completeness_score, completeness_explanation, completeness_breakdown, brief_sections, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        row["id"], row["user_id"], row["owner_session_id"], row["name"], row["category"],
+                        row["summary"], row["status"], int(row["is_demo"]), row["completeness_score"],
+                        row["completeness_explanation"], json.dumps(row["completeness_breakdown"]),
+                        json.dumps(row["brief_sections"]), row["created_at"], row["updated_at"],
+                    ),
+                )
+        return row
+
+    def save_full_analysis(
+        self,
+        analysis: StructuredAnalysisOutput,
+        actor: dict,
+        category: str = "Web Application",
+        additional_context: str = "",
+        analysis_depth: str = "standard",
+        source_type: str = "text",
+        original_filename: Optional[str] = None,
+        file_size_bytes: Optional[int] = None,
+        is_demo: bool = False,
+        model_used: str = "gemini-3.5-flash-lite",
+    ) -> Dict[str, Any]:
+        pid = _new_uuid()
+        req_id = _new_uuid()
+        ana_id = _new_uuid()
+        now = _utc_now()
+
+        project_row = {
+            "id": pid,
+            "user_id": actor.get("user_id"),
+            "owner_session_id": actor["session_id"],
+            "name": analysis.project_name,
+            "category": category,
+            "summary": analysis.project_summary,
+            "status": "analyzed",
+            "is_demo": bool(is_demo),
+            "completeness_score": analysis.completeness.score,
+            "completeness_explanation": analysis.completeness.explanation,
+            "completeness_breakdown": analysis.completeness.model_dump(),
+            "brief_sections": [s.model_dump() for s in analysis.brief_sections],
+            "created_at": now,
+            "updated_at": now,
+        }
+
+        request_row = {
+            "id": req_id,
+            "project_id": pid,
+            "raw_text": analysis.original_request,
+            "additional_context": additional_context,
+            "analysis_depth": analysis_depth,
+            "source_type": source_type,
+            "original_filename": original_filename,
+            "file_size_bytes": file_size_bytes,
+            "storage_path": None,
+            "created_at": now,
+        }
+
+        analysis_row = {
+            "id": ana_id,
+            "project_id": pid,
+            "request_id": req_id,
+            "model_used": model_used,
+            "status": "completed",
+            "stage_timings": analysis.stage_timings,
+            "raw_validated_payload": analysis.model_dump(),
+            "error_message": None,
+            "created_at": now,
+            "updated_at": now,
+        }
+
+        all_reqs = (
+            analysis.requirements.confirmed
+            + analysis.requirements.unclear
+            + analysis.requirements.missing
+            + analysis.requirements.contradictory
+        )
+
+        req_rows = []
+        ev_rows = []
+        for req in all_reqs:
+            rid = _new_uuid()
+            req_rows.append(
+                {
+                    "id": rid,
+                    "project_id": pid,
+                    "analysis_id": ana_id,
+                    "code": req.code or req.id,
+                    "title": req.title,
+                    "description": req.description,
+                    "requirement_type": req.requirement_type,
+                    "classification": req.classification.value,
+                    "priority": req.priority.value,
+                    "confidence": req.confidence,
+                    "reasoning": req.reasoning,
+                    "clarification": req.clarification,
+                    "status": req.status.value,
+                    "related_requirement_codes": req.related_requirement_codes,
+                    "conflict_pair_quote": req.conflict_pair_quote,
+                    "evidence_verified": bool(req.evidence_verified),
+                    "created_at": now,
+                    "updated_at": now,
+                }
+            )
+            for ev in req.evidence:
+                ev_rows.append(
+                    {
+                        "id": _new_uuid(),
+                        "requirement_id": rid,
+                        "project_id": pid,
+                        "quote": ev.quote,
+                        "start_offset": ev.start_offset,
+                        "end_offset": ev.end_offset,
+                        "verified_in_source": bool(ev.verified_in_source),
+                        "verification_note": ev.verification_note,
+                        "created_at": now,
+                    }
+                )
+
+        deliv_rows = [
+            {
+                "id": _new_uuid(),
+                "project_id": pid,
+                "title": d.title,
+                "description": d.description,
+                "category": d.category.value,
+                "source_origin": d.source_origin.value,
+                "priority": d.priority.value,
+                "completed": bool(d.completed),
+                "related_requirement_code": d.related_requirement_code,
+                "created_at": now,
+                "updated_at": now,
+            }
+            for d in analysis.deliverables
+        ]
+
+        q_rows = [
+            {
+                "id": _new_uuid(),
+                "project_id": pid,
+                "question_text": q.question_text,
+                "reason": q.reason,
+                "related_requirement_code": q.related_requirement_code,
+                "priority": q.priority.value,
+                "expected_response_type": q.expected_response_type,
+                "status": q.status,
+                "client_answer": q.client_answer,
+                "created_at": now,
+                "updated_at": now,
+            }
+            for q in analysis.client_questions
+        ]
+
+        risk_rows = [
+            {
+                "id": _new_uuid(),
+                "project_id": pid,
+                "name": r.name,
+                "category": r.category,
+                "severity": r.severity.value,
+                "reason": r.reason,
+                "potential_impact": r.potential_impact,
+                "recommended_action": r.recommended_action,
+                "related_requirement_code": r.related_requirement_code,
+                "is_source_supported": bool(r.is_source_supported),
+                "status": r.status,
+                "created_at": now,
+                "updated_at": now,
+            }
+            for r in analysis.risks
+        ]
+
+        dep_rows = [
+            {
+                "id": _new_uuid(),
+                "project_id": pid,
+                "source_node": dp.source_node,
+                "target_node": dp.target_node,
+                "dependency_type": dp.dependency_type.value,
+                "origin": dp.origin.value,
+                "explanation": dp.explanation,
+                "is_blocker": bool(dp.is_blocker),
+                "created_at": now,
+            }
+            for dp in analysis.dependencies
+        ]
+
+        version_row = {
+            "id": _new_uuid(),
+            "project_id": pid,
+            "version_number": 1,
+            "brief_snapshot": [s.model_dump() for s in analysis.brief_sections],
+            "requirements_snapshot": req_rows,
+            "change_summary": "Initial AI-generated evidence-grounded brief (v1)" if not is_demo else "Live Demo baseline brief (v1)",
+            "created_by_user_id": actor.get("user_id"),
+            "created_at": now,
+        }
+
+        activity_row = {
+            "id": _new_uuid(),
+            "project_id": pid,
+            "owner_session_id": actor["session_id"],
+            "event_type": "analysis_completed",
+            "title": f"Analysis completed for {analysis.project_name}",
+            "detail": f"Extracted {len(req_rows)} requirements, {len(q_rows)} client questions, and {len(risk_rows)} risks.",
+            "severity": "success" if len(analysis.requirements.contradictory) == 0 else "warning",
+            "is_read": False,
+            "created_at": now,
+        }
+
+        if self.use_supabase:
+            self._supabase.table("projects").insert(project_row).execute()
+            self._supabase.table("project_requests").insert(request_row).execute()
+            self._supabase.table("analyses").insert(analysis_row).execute()
+            if req_rows:
+                self._supabase.table("requirements").insert(req_rows).execute()
+            if ev_rows:
+                self._supabase.table("requirement_evidence").insert(ev_rows).execute()
+            if deliv_rows:
+                self._supabase.table("deliverables").insert(deliv_rows).execute()
+            if q_rows:
+                self._supabase.table("client_questions").insert(q_rows).execute()
+            if risk_rows:
+                self._supabase.table("risks").insert(risk_rows).execute()
+            if dep_rows:
+                self._supabase.table("dependencies").insert(dep_rows).execute()
+            self._supabase.table("brief_versions").insert(version_row).execute()
+            self._supabase.table("project_activity").insert(activity_row).execute()
+        else:
+            with self._conn() as conn:
+                conn.execute(
+                    """INSERT INTO projects (id, user_id, owner_session_id, name, category, summary, status, is_demo,
+                       completeness_score, completeness_explanation, completeness_breakdown, brief_sections, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        project_row["id"], project_row["user_id"], project_row["owner_session_id"],
+                        project_row["name"], project_row["category"], project_row["summary"],
+                        project_row["status"], int(project_row["is_demo"]), project_row["completeness_score"],
+                        project_row["completeness_explanation"], json.dumps(project_row["completeness_breakdown"]),
+                        json.dumps(project_row["brief_sections"]), project_row["created_at"], project_row["updated_at"],
+                    ),
+                )
+                conn.execute(
+                    """INSERT INTO project_requests (id, project_id, raw_text, additional_context, analysis_depth,
+                       source_type, original_filename, file_size_bytes, storage_path, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        request_row["id"], pid, request_row["raw_text"], request_row["additional_context"],
+                        request_row["analysis_depth"], request_row["source_type"], request_row["original_filename"],
+                        request_row["file_size_bytes"], request_row["storage_path"], now,
+                    ),
+                )
+                conn.execute(
+                    """INSERT INTO analyses (id, project_id, request_id, model_used, status, stage_timings,
+                       raw_validated_payload, error_message, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        ana_id, pid, req_id, model_used, "completed",
+                        json.dumps(analysis_row["stage_timings"]),
+                        json.dumps(analysis_row["raw_validated_payload"]), None, now, now,
+                    ),
+                )
+                for r in req_rows:
+                    conn.execute(
+                        """INSERT INTO requirements (id, project_id, analysis_id, code, title, description,
+                           requirement_type, classification, priority, confidence, reasoning, clarification,
+                           status, related_requirement_codes, conflict_pair_quote, evidence_verified, created_at, updated_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (
+                            r["id"], pid, ana_id, r["code"], r["title"], r["description"], r["requirement_type"],
+                            r["classification"], r["priority"], r["confidence"], r["reasoning"], r["clarification"],
+                            r["status"], json.dumps(r["related_requirement_codes"]), r["conflict_pair_quote"],
+                            int(r["evidence_verified"]), now, now,
+                        ),
+                    )
+                for ev in ev_rows:
+                    conn.execute(
+                        """INSERT INTO requirement_evidence (id, requirement_id, project_id, quote, start_offset,
+                           end_offset, verified_in_source, verification_note, created_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (
+                            ev["id"], ev["requirement_id"], pid, ev["quote"], ev["start_offset"],
+                            ev["end_offset"], int(ev["verified_in_source"]), ev["verification_note"], now,
+                        ),
+                    )
+                for d in deliv_rows:
+                    conn.execute(
+                        """INSERT INTO deliverables (id, project_id, title, description, category, source_origin,
+                           priority, completed, related_requirement_code, created_at, updated_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (
+                            d["id"], pid, d["title"], d["description"], d["category"], d["source_origin"],
+                            d["priority"], int(d["completed"]), d["related_requirement_code"], now, now,
+                        ),
+                    )
+                for q in q_rows:
+                    conn.execute(
+                        """INSERT INTO client_questions (id, project_id, question_text, reason, related_requirement_code,
+                           priority, expected_response_type, status, client_answer, created_at, updated_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (
+                            q["id"], pid, q["question_text"], q["reason"], q["related_requirement_code"],
+                            q["priority"], q["expected_response_type"], q["status"], q["client_answer"], now, now,
+                        ),
+                    )
+                for rk in risk_rows:
+                    conn.execute(
+                        """INSERT INTO risks (id, project_id, name, category, severity, reason, potential_impact,
+                           recommended_action, related_requirement_code, is_source_supported, status, created_at, updated_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (
+                            rk["id"], pid, rk["name"], rk["category"], rk["severity"], rk["reason"],
+                            rk["potential_impact"], rk["recommended_action"], rk["related_requirement_code"],
+                            int(rk["is_source_supported"]), rk["status"], now, now,
+                        ),
+                    )
+                for dp in dep_rows:
+                    conn.execute(
+                        """INSERT INTO dependencies (id, project_id, source_node, target_node, dependency_type,
+                           origin, explanation, is_blocker, created_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (
+                            dp["id"], pid, dp["source_node"], dp["target_node"], dp["dependency_type"],
+                            dp["origin"], dp["explanation"], int(dp["is_blocker"]), now,
+                        ),
+                    )
+                conn.execute(
+                    """INSERT INTO brief_versions (id, project_id, version_number, brief_snapshot,
+                       requirements_snapshot, change_summary, created_by_user_id, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        version_row["id"], pid, 1, json.dumps(version_row["brief_snapshot"]),
+                        json.dumps(version_row["requirements_snapshot"]), version_row["change_summary"],
+                        actor.get("user_id"), now,
+                    ),
+                )
+                conn.execute(
+                    """INSERT INTO project_activity (id, project_id, owner_session_id, event_type, title, detail, severity, is_read, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        activity_row["id"], pid, actor["session_id"], activity_row["event_type"],
+                        activity_row["title"], activity_row["detail"], activity_row["severity"], 0, now,
+                    ),
+                )
+
+        return self.get_project_detail(pid, actor)
+
+    def _parse_project_row(self, row: Any) -> Dict[str, Any]:
+        d = dict(row)
+        for field, default in (("completeness_breakdown", {}), ("brief_sections", [])):
+            if isinstance(d.get(field), str):
+                try:
+                    d[field] = json.loads(d[field])
+                except Exception:
+                    d[field] = default
+        d["is_demo"] = bool(d.get("is_demo"))
+        return d
+
+    def _enrich_projects_summary(self, projects: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        if not projects:
+            return projects
+        if not self.use_supabase:
+            pids = [p["id"] for p in projects]
+            placeholders = ",".join("?" for _ in pids)
+            with self._conn() as conn:
+                q_rows = conn.execute(
+                    f"SELECT project_id, COUNT(*) AS cnt FROM client_questions WHERE project_id IN ({placeholders}) AND status != 'answered' GROUP BY project_id",
+                    pids,
+                ).fetchall()
+                r_rows = conn.execute(
+                    f"SELECT project_id, severity FROM risks WHERE project_id IN ({placeholders}) AND status != 'mitigated'",
+                    pids,
+                ).fetchall()
+            q_map = {r["project_id"]: r["cnt"] for r in q_rows}
+            sev_rank = {"critical": 4, "high": 3, "medium": 2, "low": 1}
+            r_map: Dict[str, str] = {}
+            for r in r_rows:
+                cur = r_map.get(r["project_id"], "low")
+                if sev_rank.get(r["severity"], 0) > sev_rank.get(cur, 0):
+                    r_map[r["project_id"]] = r["severity"]
+            for p in projects:
+                p["unresolved_questions_count"] = int(q_map.get(p["id"], 0))
+                p["risk_level"] = r_map.get(p["id"], "low" if p.get("completeness_score", 0) >= 75 else "medium")
+        else:
+            for p in projects:
+                p.setdefault("unresolved_questions_count", 0)
+                p.setdefault("risk_level", "medium")
+        return projects
+
+    def list_projects(self, actor: dict) -> List[Dict[str, Any]]:
+        if self.use_supabase:
+            query = self._supabase.table("projects").select("*").order("updated_at", desc=True)
+            rows = query.execute().data or []
+            visible = [
+                r for r in rows
+                if r.get("is_demo")
+                or (actor.get("user_id") and r.get("user_id") == actor.get("user_id"))
+                or r.get("owner_session_id") == actor["session_id"]
+            ]
+            return self._enrich_projects_summary(visible)
+
+        with self._conn() as conn:
+            if actor.get("user_id"):
+                rows = conn.execute(
+                    """SELECT * FROM projects WHERE owner_session_id = ? OR user_id = ? OR is_demo = 1
+                       ORDER BY updated_at DESC""",
+                    (actor["session_id"], actor["user_id"]),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """SELECT * FROM projects WHERE owner_session_id = ? OR is_demo = 1
+                       ORDER BY updated_at DESC""",
+                    (actor["session_id"],),
+                ).fetchall()
+            return self._enrich_projects_summary([self._parse_project_row(r) for r in rows])
+
+    def get_project_raw(self, project_id: str, actor: dict) -> Dict[str, Any]:
+        if self.use_supabase:
+            res = self._supabase.table("projects").select("*").eq("id", project_id).execute()
+            if not res.data:
+                raise HTTPException(status_code=404, detail="Project not found.")
+            proj = res.data[0]
+        else:
+            with self._conn() as conn:
+                row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+                if not row:
+                    raise HTTPException(status_code=404, detail="Project not found.")
+                proj = self._parse_project_row(row)
+
+        self._assert_access(proj, actor)
+        return proj
+
+    def get_project_detail(self, project_id: str, actor: dict) -> Dict[str, Any]:
+        proj = self.get_project_raw(project_id, actor)
+        if self.use_supabase:
+            req_meta = (
+                self._supabase.table("project_requests").select("*").eq("project_id", project_id)
+                .order("created_at", desc=True).limit(1).execute().data
+            )
+            ana = (
+                self._supabase.table("analyses").select("*").eq("project_id", project_id)
+                .order("created_at", desc=True).limit(1).execute().data
+            )
+            reqs = self._supabase.table("requirements").select("*").eq("project_id", project_id).order("code").execute().data or []
+            evs = self._supabase.table("requirement_evidence").select("*").eq("project_id", project_id).execute().data or []
+            delivs = self._supabase.table("deliverables").select("*").eq("project_id", project_id).execute().data or []
+            qs = self._supabase.table("client_questions").select("*").eq("project_id", project_id).execute().data or []
+            risks = self._supabase.table("risks").select("*").eq("project_id", project_id).execute().data or []
+            deps = self._supabase.table("dependencies").select("*").eq("project_id", project_id).execute().data or []
+            vers = (
+                self._supabase.table("brief_versions").select("*").eq("project_id", project_id)
+                .order("version_number", desc=True).execute().data or []
+            )
+        else:
+            with self._conn() as conn:
+                req_meta_rows = conn.execute(
+                    "SELECT * FROM project_requests WHERE project_id = ? ORDER BY created_at DESC LIMIT 1", (project_id,)
+                ).fetchall()
+                req_meta = [dict(r) for r in req_meta_rows]
+                ana_rows = conn.execute(
+                    "SELECT * FROM analyses WHERE project_id = ? ORDER BY created_at DESC LIMIT 1", (project_id,)
+                ).fetchall()
+                ana = [dict(r) for r in ana_rows]
+                for a in ana:
+                    for k in ("stage_timings", "raw_validated_payload"):
+                        if isinstance(a.get(k), str):
+                            a[k] = json.loads(a[k])
+                reqs = [dict(r) for r in conn.execute("SELECT * FROM requirements WHERE project_id = ? ORDER BY code", (project_id,)).fetchall()]
+                for r in reqs:
+                    if isinstance(r.get("related_requirement_codes"), str):
+                        r["related_requirement_codes"] = json.loads(r["related_requirement_codes"])
+                    r["evidence_verified"] = bool(r.get("evidence_verified"))
+                evs = [dict(r) for r in conn.execute("SELECT * FROM requirement_evidence WHERE project_id = ?", (project_id,)).fetchall()]
+                for e in evs:
+                    e["verified_in_source"] = bool(e.get("verified_in_source"))
+                delivs = [dict(r) for r in conn.execute("SELECT * FROM deliverables WHERE project_id = ?", (project_id,)).fetchall()]
+                for d in delivs:
+                    d["completed"] = bool(d.get("completed"))
+                qs = [dict(r) for r in conn.execute("SELECT * FROM client_questions WHERE project_id = ?", (project_id,)).fetchall()]
+                risks = [dict(r) for r in conn.execute("SELECT * FROM risks WHERE project_id = ?", (project_id,)).fetchall()]
+                for rk in risks:
+                    rk["is_source_supported"] = bool(rk.get("is_source_supported"))
+                deps = [dict(r) for r in conn.execute("SELECT * FROM dependencies WHERE project_id = ?", (project_id,)).fetchall()]
+                for dp in deps:
+                    dp["is_blocker"] = bool(dp.get("is_blocker"))
+                vers = [
+                    dict(r) for r in conn.execute(
+                        "SELECT * FROM brief_versions WHERE project_id = ? ORDER BY version_number DESC", (project_id,)
+                    ).fetchall()
+                ]
+                for v in vers:
+                    for k in ("brief_snapshot", "requirements_snapshot"):
+                        if isinstance(v.get(k), str):
+                            v[k] = json.loads(v[k])
+
+        ev_by_req: Dict[str, List[Dict[str, Any]]] = {}
+        for e in evs:
+            ev_by_req.setdefault(e["requirement_id"], []).append(e)
+        for r in reqs:
+            r["evidence"] = ev_by_req.get(r["id"], [])
+
+        latest_ana = ana[0] if ana else None
+        raw_payload = (latest_ana or {}).get("raw_validated_payload") or {}
+        agent_council = raw_payload.get("agent_council")
+        if not agent_council:
+            agent_council = self._compute_agent_council_from_rows(proj, reqs, delivs, qs, risks, deps, (latest_ana or {}).get("stage_timings") or {})
+
+        return {
+            "project": proj,
+            "original_request": req_meta[0] if req_meta else None,
+            "latest_analysis": latest_ana,
+            "requirements": reqs,
+            "deliverables": delivs,
+            "client_questions": qs,
+            "risks": risks,
+            "dependencies": deps,
+            "versions": vers,
+            "agent_council": agent_council,
+        }
+
+    def _compute_agent_council_from_rows(
+        self,
+        proj: Dict[str, Any],
+        reqs: List[Dict[str, Any]],
+        delivs: List[Dict[str, Any]],
+        qs: List[Dict[str, Any]],
+        risks: List[Dict[str, Any]],
+        deps: List[Dict[str, Any]],
+        timings: Dict[str, float],
+    ) -> List[Dict[str, Any]]:
+        req_items = [
+            RequirementItem(
+                id=r["code"],
+                code=r["code"],
+                title=r["title"],
+                description=r["description"],
+                requirement_type=r.get("requirement_type", "functional"),
+                classification=RequirementClassification(r["classification"]),
+                evidence=[
+                    EvidenceItem(
+                        quote=e["quote"],
+                        start_offset=e.get("start_offset"),
+                        end_offset=e.get("end_offset"),
+                        verified_in_source=bool(e.get("verified_in_source")),
+                        verification_note=e.get("verification_note", ""),
+                    )
+                    for e in r.get("evidence", [])
+                ],
+                reasoning=r.get("reasoning") or "No reasoning recorded.",
+                priority=r.get("priority", "medium"),
+                confidence=float(r.get("confidence", 0.8)),
+                clarification=r.get("clarification") or "",
+                status=RequirementStatus(r.get("status", "open")),
+                evidence_verified=bool(r.get("evidence_verified")),
+            )
+            for r in reqs
+        ]
+        bucket = RequirementsBucket(
+            confirmed=[r for r in req_items if r.classification == RequirementClassification.CONFIRMED],
+            unclear=[r for r in req_items if r.classification == RequirementClassification.UNCLEAR],
+            missing=[r for r in req_items if r.classification == RequirementClassification.MISSING],
+            contradictory=[r for r in req_items if r.classification == RequirementClassification.CONTRADICTORY],
+        )
+        deliv_items = [
+            DeliverableItem(**{k: d[k] for k in ("id", "title", "description", "category", "source_origin", "priority", "completed", "related_requirement_code") if k in d})
+            for d in delivs
+        ]
+        q_items = [
+            ClientQuestionItem(**{k: q[k] for k in ("id", "question_text", "reason", "related_requirement_code", "priority", "expected_response_type", "status", "client_answer") if k in q})
+            for q in qs
+        ]
+        r_items = [
+            RiskItem(**{k: rk[k] for k in ("id", "name", "category", "severity", "reason", "potential_impact", "recommended_action", "related_requirement_code", "is_source_supported", "status") if k in rk})
+            for rk in risks
+        ]
+        d_items = [
+            DependencyItem(**{k: dp[k] for k in ("id", "source_node", "target_node", "dependency_type", "origin", "explanation", "is_blocker") if k in dp})
+            for dp in deps
+        ]
+        bd = proj.get("completeness_breakdown") or {}
+        if isinstance(bd, dict) and bd.get("categories"):
+            comp = CompletenessReport(**bd)
+        else:
+            comp = compute_completeness_report(bucket, deliv_items, q_items, r_items)
+        return [m.model_dump() for m in build_agent_council_report(bucket, deliv_items, d_items, r_items, q_items, comp, timings)]
+
+    def update_project(self, project_id: str, actor: dict, updates: Dict[str, Any]) -> Dict[str, Any]:
+        proj = self.get_project_raw(project_id, actor)
+        if proj.get("is_demo") and proj.get("owner_session_id") != actor["session_id"]:
+            raise HTTPException(status_code=403, detail="Shared demo baseline cannot be modified.")
+        clean = {k: v for k, v in updates.items() if v is not None}
+        if not clean:
+            return proj
+        clean["updated_at"] = _utc_now()
+        if self.use_supabase:
+            self._supabase.table("projects").update(clean).eq("id", project_id).execute()
+        else:
+            set_clause = ", ".join(f"{k} = ?" for k in clean.keys())
+            with self._conn() as conn:
+                conn.execute(f"UPDATE projects SET {set_clause} WHERE id = ?", (*clean.values(), project_id))
+        return self.get_project_raw(project_id, actor)
+
+    def duplicate_project(self, project_id: str, actor: dict) -> Dict[str, Any]:
+        detail = self.get_project_detail(project_id, actor)
+        src_proj = detail["project"]
+        new_pid = _new_uuid()
+        now = _utc_now()
+        new_name = f"{src_proj['name']} (Copy)"[:160]
+        if not self.use_supabase:
+            with self._conn() as conn:
+                conn.execute(
+                    """INSERT INTO projects (id, user_id, owner_session_id, name, category, summary, status, is_demo,
+                       completeness_score, completeness_explanation, completeness_breakdown, brief_sections, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        new_pid, actor.get("user_id"), actor["session_id"], new_name, src_proj["category"],
+                        src_proj.get("summary", ""), "analyzed" if src_proj.get("status") == "archived" else src_proj.get("status", "analyzed"),
+                        0, src_proj.get("completeness_score", 0), src_proj.get("completeness_explanation", ""),
+                        json.dumps(src_proj.get("completeness_breakdown", {})), json.dumps(src_proj.get("brief_sections", [])),
+                        now, now,
+                    ),
+                )
+                orig = detail.get("original_request")
+                if orig:
+                    conn.execute(
+                        """INSERT INTO project_requests (id, project_id, raw_text, additional_context, analysis_depth,
+                           source_type, original_filename, file_size_bytes, storage_path, created_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (
+                            _new_uuid(), new_pid, orig["raw_text"], orig.get("additional_context", ""),
+                            orig.get("analysis_depth", "standard"), orig.get("source_type", "text"),
+                            orig.get("original_filename"), orig.get("file_size_bytes"), orig.get("storage_path"), now,
+                        ),
+                    )
+                for r in detail["requirements"]:
+                    new_rid = _new_uuid()
+                    conn.execute(
+                        """INSERT INTO requirements (id, project_id, analysis_id, code, title, description,
+                           requirement_type, classification, priority, confidence, reasoning, clarification,
+                           status, related_requirement_codes, conflict_pair_quote, evidence_verified, created_at, updated_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (
+                            new_rid, new_pid, None, r["code"], r["title"], r["description"],
+                            r.get("requirement_type", "functional"), r["classification"], r.get("priority", "medium"),
+                            r.get("confidence", 0.8), r.get("reasoning", ""), r.get("clarification", ""),
+                            r.get("status", "open"), json.dumps(r.get("related_requirement_codes", [])),
+                            r.get("conflict_pair_quote"), int(bool(r.get("evidence_verified"))), now, now,
+                        ),
+                    )
+                    for ev in r.get("evidence", []):
+                        conn.execute(
+                            """INSERT INTO requirement_evidence (id, requirement_id, project_id, quote,
+                               start_offset, end_offset, verified_in_source, verification_note, created_at)
+                               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                            (
+                                _new_uuid(), new_rid, new_pid, ev["quote"], ev.get("start_offset"),
+                                ev.get("end_offset"), int(bool(ev.get("verified_in_source"))),
+                                ev.get("verification_note", ""), now,
+                            ),
+                        )
+                for d in detail["deliverables"]:
+                    conn.execute(
+                        """INSERT INTO deliverables (id, project_id, title, description, category, source_origin,
+                           priority, completed, related_requirement_code, created_at, updated_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (
+                            _new_uuid(), new_pid, d["title"], d.get("description", ""), d.get("category", "Frontend"),
+                            d.get("source_origin", "ai_suggested"), d.get("priority", "medium"),
+                            int(bool(d.get("completed"))), d.get("related_requirement_code"), now, now,
+                        ),
+                    )
+                for q in detail["client_questions"]:
+                    conn.execute(
+                        """INSERT INTO client_questions (id, project_id, question_text, reason, related_requirement_code,
+                           priority, expected_response_type, status, client_answer, created_at, updated_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (
+                            _new_uuid(), new_pid, q["question_text"], q.get("reason", ""),
+                            q.get("related_requirement_code"), q.get("priority", "high"),
+                            q.get("expected_response_type", "decision"), q.get("status", "pending"),
+                            q.get("client_answer", ""), now, now,
+                        ),
+                    )
+                for rk in detail["risks"]:
+                    conn.execute(
+                        """INSERT INTO risks (id, project_id, name, category, severity, reason, potential_impact,
+                           recommended_action, related_requirement_code, is_source_supported, status, created_at, updated_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (
+                            _new_uuid(), new_pid, rk["name"], rk.get("category", "scope_expansion"),
+                            rk.get("severity", "medium"), rk.get("reason", ""), rk.get("potential_impact", ""),
+                            rk.get("recommended_action", ""), rk.get("related_requirement_code"),
+                            int(bool(rk.get("is_source_supported"))), rk.get("status", "open"), now, now,
+                        ),
+                    )
+                for dp in detail["dependencies"]:
+                    conn.execute(
+                        """INSERT INTO dependencies (id, project_id, source_node, target_node, dependency_type,
+                           origin, explanation, is_blocker, created_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (
+                            _new_uuid(), new_pid, dp["source_node"], dp["target_node"],
+                            dp.get("dependency_type", "technical"), dp.get("origin", "ai_inferred"),
+                            dp.get("explanation", ""), int(bool(dp.get("is_blocker"))), now,
+                        ),
+                    )
+        else:
+            self._supabase.table("projects").insert({
+                "id": new_pid, "user_id": actor.get("user_id"), "owner_session_id": actor["session_id"],
+                "name": new_name, "category": src_proj["category"], "summary": src_proj.get("summary", ""),
+                "status": "analyzed", "is_demo": False,
+                "completeness_score": src_proj.get("completeness_score", 0),
+                "completeness_explanation": src_proj.get("completeness_explanation", ""),
+                "completeness_breakdown": src_proj.get("completeness_breakdown", {}),
+                "brief_sections": src_proj.get("brief_sections", []),
+                "created_at": now, "updated_at": now,
+            }).execute()
+        self.add_activity(new_pid, actor, "project_duplicated", f"Duplicated project from {src_proj['name']}", new_name)
+        return self.get_project_detail(new_pid, actor)
+
+    def delete_project(self, project_id: str, actor: dict) -> None:
+        proj = self.get_project_raw(project_id, actor)
+        if proj.get("is_demo") and proj.get("owner_session_id") != actor["session_id"]:
+            raise HTTPException(status_code=403, detail="Shared demo baseline cannot be deleted.")
+        if self.use_supabase:
+            self._supabase.table("projects").delete().eq("id", project_id).execute()
+        else:
+            with self._conn() as conn:
+                conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
+
+    def get_analysis(self, analysis_id: str, actor: dict) -> Dict[str, Any]:
+        if self.use_supabase:
+            res = self._supabase.table("analyses").select("*").eq("id", analysis_id).execute()
+            if not res.data:
+                raise HTTPException(status_code=404, detail="Analysis not found.")
+            ana = res.data[0]
+        else:
+            with self._conn() as conn:
+                row = conn.execute("SELECT * FROM analyses WHERE id = ?", (analysis_id,)).fetchone()
+                if not row:
+                    raise HTTPException(status_code=404, detail="Analysis not found.")
+                ana = dict(row)
+                for k in ("stage_timings", "raw_validated_payload"):
+                    if isinstance(ana.get(k), str):
+                        ana[k] = json.loads(ana[k])
+        self.get_project_raw(ana["project_id"], actor)
+        return ana
+
+    def _recompute_project_completeness(self, project_id: str, actor: dict) -> None:
+        detail = self.get_project_detail(project_id, actor)
+        reqs = []
+        for r in detail["requirements"]:
+            reqs.append(
+                RequirementItem(
+                    id=r["code"],
+                    code=r["code"],
+                    title=r["title"],
+                    description=r["description"],
+                    requirement_type=r["requirement_type"],
+                    classification=RequirementClassification(r["classification"]),
+                    evidence=[],
+                    reasoning=r["reasoning"] or "No reasoning recorded.",
+                    priority=r["priority"],
+                    confidence=r["confidence"],
+                    clarification=r["clarification"] or "",
+                    status=RequirementStatus(r["status"]),
+                    evidence_verified=bool(r["evidence_verified"]),
+                )
+            )
+        bucket = RequirementsBucket(
+            confirmed=[r for r in reqs if r.classification == RequirementClassification.CONFIRMED],
+            unclear=[r for r in reqs if r.classification == RequirementClassification.UNCLEAR],
+            missing=[r for r in reqs if r.classification == RequirementClassification.MISSING],
+            contradictory=[r for r in reqs if r.classification == RequirementClassification.CONTRADICTORY],
+        )
+        delivs = [DeliverableItem(**{k: d[k] for k in ("id", "title", "description", "category", "source_origin", "priority", "completed", "related_requirement_code") if k in d}) for d in detail["deliverables"]]
+        qs = [ClientQuestionItem(**{k: q[k] for k in ("id", "question_text", "reason", "related_requirement_code", "priority", "expected_response_type", "status", "client_answer") if k in q}) for q in detail["client_questions"]]
+        rks = [RiskItem(**{k: rk[k] for k in ("id", "name", "category", "severity", "reason", "potential_impact", "recommended_action", "related_requirement_code", "is_source_supported", "status") if k in rk}) for rk in detail["risks"]]
+
+        report = compute_completeness_report(bucket, delivs, qs, rks)
+        now = _utc_now()
+        if self.use_supabase:
+            self._supabase.table("projects").update(
+                {
+                    "completeness_score": report.score,
+                    "completeness_explanation": report.explanation,
+                    "completeness_breakdown": report.model_dump(),
+                    "updated_at": now,
+                }
+            ).eq("id", project_id).execute()
+        else:
+            with self._conn() as conn:
+                conn.execute(
+                    """UPDATE projects SET completeness_score = ?, completeness_explanation = ?,
+                       completeness_breakdown = ?, updated_at = ? WHERE id = ?""",
+                    (report.score, report.explanation, json.dumps(report.model_dump()), now, project_id),
+                )
+
+    def add_activity(self, project_id: str, actor: dict, event_type: str, title: str, detail: str = "", severity: str = "info") -> None:
+        row = {
+            "id": _new_uuid(),
+            "project_id": project_id,
+            "owner_session_id": actor["session_id"],
+            "event_type": event_type,
+            "title": title,
+            "detail": detail,
+            "severity": severity,
+            "is_read": False,
+            "created_at": _utc_now(),
+        }
+        if self.use_supabase:
+            self._supabase.table("project_activity").insert(row).execute()
+        else:
+            with self._conn() as conn:
+                conn.execute(
+                    """INSERT INTO project_activity (id, project_id, owner_session_id, event_type, title, detail, severity, is_read, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (row["id"], project_id, actor["session_id"], event_type, title, detail, severity, 0, row["created_at"]),
+                )
+
+    def list_notifications(self, actor: dict) -> List[Dict[str, Any]]:
+        if self.use_supabase:
+            rows = (
+                self._supabase.table("project_activity").select("*")
+                .eq("owner_session_id", actor["session_id"]).order("created_at", desc=True).limit(40).execute().data or []
+            )
+            return rows
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM project_activity WHERE owner_session_id = ? ORDER BY created_at DESC LIMIT 40",
+                (actor["session_id"],),
+            ).fetchall()
+            result = []
+            for r in rows:
+                d = dict(r)
+                d["is_read"] = bool(d.get("is_read"))
+                result.append(d)
+            return result
+
+    # ---- Requirements Mutations ----
+
+    def list_requirements(self, project_id: str, actor: dict) -> List[Dict[str, Any]]:
+        return self.get_project_detail(project_id, actor)["requirements"]
+
+    def create_requirement(self, project_id: str, actor: dict, data: Dict[str, Any]) -> Dict[str, Any]:
+        self.get_project_raw(project_id, actor)
+        existing = self.list_requirements(project_id, actor)
+        code = f"REQ-{len(existing) + 1:03d}"
+        rid = _new_uuid()
+        now = _utc_now()
+        quote = data.get("evidence_quote")
+        row = {
+            "id": rid,
+            "project_id": project_id,
+            "analysis_id": None,
+            "code": code,
+            "title": data["title"],
+            "description": data["description"],
+            "requirement_type": data.get("requirement_type", "functional"),
+            "classification": data["classification"],
+            "priority": data.get("priority", "medium"),
+            "confidence": 1.0,
+            "reasoning": data.get("reasoning", "Added manually."),
+            "clarification": data.get("clarification", ""),
+            "status": "open",
+            "related_requirement_codes": [],
+            "conflict_pair_quote": None,
+            "evidence_verified": bool(quote),
+            "created_at": now,
+            "updated_at": now,
+        }
+        if self.use_supabase:
+            self._supabase.table("requirements").insert(row).execute()
+            if quote:
+                self._supabase.table("requirement_evidence").insert(
+                    {
+                        "id": _new_uuid(),
+                        "requirement_id": rid,
+                        "project_id": project_id,
+                        "quote": quote,
+                        "verified_in_source": True,
+                        "verification_note": "User-supplied evidence.",
+                        "created_at": now,
+                    }
+                ).execute()
+        else:
+            with self._conn() as conn:
+                conn.execute(
+                    """INSERT INTO requirements (id, project_id, analysis_id, code, title, description, requirement_type,
+                       classification, priority, confidence, reasoning, clarification, status, related_requirement_codes,
+                       conflict_pair_quote, evidence_verified, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        rid, project_id, None, code, row["title"], row["description"], row["requirement_type"],
+                        row["classification"], row["priority"], row["confidence"], row["reasoning"],
+                        row["clarification"], row["status"], "[]", None, int(row["evidence_verified"]), now, now,
+                    ),
+                )
+                if quote:
+                    conn.execute(
+                        """INSERT INTO requirement_evidence (id, requirement_id, project_id, quote, verified_in_source, verification_note, created_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                        (_new_uuid(), rid, project_id, quote, 1, "User-supplied evidence.", now),
+                    )
+        self._recompute_project_completeness(project_id, actor)
+        self.add_activity(project_id, actor, "requirement_added", f"Added requirement {code}", row["title"])
+        reqs = self.list_requirements(project_id, actor)
+        return next(r for r in reqs if r["id"] == rid)
+
+    def update_requirement(self, requirement_id: str, actor: dict, updates: Dict[str, Any]) -> Dict[str, Any]:
+        if self.use_supabase:
+            res = self._supabase.table("requirements").select("*").eq("id", requirement_id).execute()
+            if not res.data:
+                raise HTTPException(status_code=404, detail="Requirement not found.")
+            req = res.data[0]
+        else:
+            with self._conn() as conn:
+                row = conn.execute("SELECT * FROM requirements WHERE id = ?", (requirement_id,)).fetchone()
+                if not row:
+                    raise HTTPException(status_code=404, detail="Requirement not found.")
+                req = dict(row)
+
+        self.get_project_raw(req["project_id"], actor)
+        clean_updates = {k: v for k, v in updates.items() if v is not None}
+        if not clean_updates:
+            return req
+        clean_updates["updated_at"] = _utc_now()
+
+        if self.use_supabase:
+            self._supabase.table("requirements").update(clean_updates).eq("id", requirement_id).execute()
+        else:
+            set_clause = ", ".join(f"{k} = ?" for k in clean_updates.keys())
+            with self._conn() as conn:
+                conn.execute(
+                    f"UPDATE requirements SET {set_clause} WHERE id = ?",
+                    (*clean_updates.values(), requirement_id),
+                )
+
+        self._recompute_project_completeness(req["project_id"], actor)
+        self.add_activity(req["project_id"], actor, "requirement_updated", f"Updated {req['code']}", req["title"])
+        reqs = self.list_requirements(req["project_id"], actor)
+        return next(r for r in reqs if r["id"] == requirement_id)
+
+    def delete_requirement(self, requirement_id: str, actor: dict) -> None:
+        if self.use_supabase:
+            res = self._supabase.table("requirements").select("project_id,code").eq("id", requirement_id).execute()
+            if not res.data:
+                raise HTTPException(status_code=404, detail="Requirement not found.")
+            pid = res.data[0]["project_id"]
+            self.get_project_raw(pid, actor)
+            self._supabase.table("requirements").delete().eq("id", requirement_id).execute()
+        else:
+            with self._conn() as conn:
+                row = conn.execute("SELECT project_id, code FROM requirements WHERE id = ?", (requirement_id,)).fetchone()
+                if not row:
+                    raise HTTPException(status_code=404, detail="Requirement not found.")
+                pid = row["project_id"]
+                self.get_project_raw(pid, actor)
+                conn.execute("DELETE FROM requirements WHERE id = ?", (requirement_id,))
+        self._recompute_project_completeness(pid, actor)
+
+    # ---- Deliverables, Questions & Risks ----
+
+    def create_deliverable(self, project_id: str, actor: dict, data: Dict[str, Any]) -> Dict[str, Any]:
+        self.get_project_raw(project_id, actor)
+        did = _new_uuid()
+        now = _utc_now()
+        row = {
+            "id": did,
+            "project_id": project_id,
+            "title": data["title"],
+            "description": data.get("description", ""),
+            "category": data.get("category", "Frontend"),
+            "source_origin": "user_added",
+            "priority": data.get("priority", "medium"),
+            "completed": False,
+            "related_requirement_code": data.get("related_requirement_code"),
+            "created_at": now,
+            "updated_at": now,
+        }
+        if self.use_supabase:
+            self._supabase.table("deliverables").insert(row).execute()
+        else:
+            with self._conn() as conn:
+                conn.execute(
+                    """INSERT INTO deliverables (id, project_id, title, description, category, source_origin,
+                       priority, completed, related_requirement_code, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        did, project_id, row["title"], row["description"], row["category"],
+                        row["source_origin"], row["priority"], 0, row["related_requirement_code"], now, now,
+                    ),
+                )
+        return row
+
+    def update_deliverable(self, deliverable_id: str, actor: dict, updates: Dict[str, Any]) -> Dict[str, Any]:
+        if self.use_supabase:
+            res = self._supabase.table("deliverables").select("*").eq("id", deliverable_id).execute()
+            if not res.data:
+                raise HTTPException(status_code=404, detail="Deliverable not found.")
+            row = res.data[0]
+        else:
+            with self._conn() as conn:
+                r = conn.execute("SELECT * FROM deliverables WHERE id = ?", (deliverable_id,)).fetchone()
+                if not r:
+                    raise HTTPException(status_code=404, detail="Deliverable not found.")
+                row = dict(r)
+        self.get_project_raw(row["project_id"], actor)
+        clean = {k: v for k, v in updates.items() if v is not None}
+        clean["updated_at"] = _utc_now()
+        if self.use_supabase:
+            updated = self._supabase.table("deliverables").update(clean).eq("id", deliverable_id).execute().data[0]
+            return updated
+        sql_vals = {k: (int(v) if isinstance(v, bool) else v) for k, v in clean.items()}
+        set_clause = ", ".join(f"{k} = ?" for k in sql_vals.keys())
+        with self._conn() as conn:
+            conn.execute(f"UPDATE deliverables SET {set_clause} WHERE id = ?", (*sql_vals.values(), deliverable_id))
+            r = conn.execute("SELECT * FROM deliverables WHERE id = ?", (deliverable_id,)).fetchone()
+            d = dict(r)
+            d["completed"] = bool(d.get("completed"))
+            return d
+
+    def create_question(self, project_id: str, actor: dict, data: Dict[str, Any]) -> Dict[str, Any]:
+        self.get_project_raw(project_id, actor)
+        qid = _new_uuid()
+        now = _utc_now()
+        row = {
+            "id": qid,
+            "project_id": project_id,
+            "question_text": data["question_text"],
+            "reason": data.get("reason", ""),
+            "related_requirement_code": data.get("related_requirement_code"),
+            "priority": data.get("priority", "high"),
+            "expected_response_type": data.get("expected_response_type", "decision"),
+            "status": "pending",
+            "client_answer": "",
+            "created_at": now,
+            "updated_at": now,
+        }
+        if self.use_supabase:
+            self._supabase.table("client_questions").insert(row).execute()
+        else:
+            with self._conn() as conn:
+                conn.execute(
+                    """INSERT INTO client_questions (id, project_id, question_text, reason, related_requirement_code,
+                       priority, expected_response_type, status, client_answer, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        qid, project_id, row["question_text"], row["reason"], row["related_requirement_code"],
+                        row["priority"], row["expected_response_type"], row["status"], row["client_answer"], now, now,
+                    ),
+                )
+        return row
+
+    def update_question(self, question_id: str, actor: dict, updates: Dict[str, Any]) -> Dict[str, Any]:
+        if self.use_supabase:
+            res = self._supabase.table("client_questions").select("*").eq("id", question_id).execute()
+            if not res.data:
+                raise HTTPException(status_code=404, detail="Client question not found.")
+            row = res.data[0]
+        else:
+            with self._conn() as conn:
+                r = conn.execute("SELECT * FROM client_questions WHERE id = ?", (question_id,)).fetchone()
+                if not r:
+                    raise HTTPException(status_code=404, detail="Client question not found.")
+                row = dict(r)
+        self.get_project_raw(row["project_id"], actor)
+        clean = {k: v for k, v in updates.items() if v is not None}
+        clean["updated_at"] = _utc_now()
+        if self.use_supabase:
+            return self._supabase.table("client_questions").update(clean).eq("id", question_id).execute().data[0]
+        set_clause = ", ".join(f"{k} = ?" for k in clean.keys())
+        with self._conn() as conn:
+            conn.execute(f"UPDATE client_questions SET {set_clause} WHERE id = ?", (*clean.values(), question_id))
+            updated = dict(conn.execute("SELECT * FROM client_questions WHERE id = ?", (question_id,)).fetchone())
+        self._recompute_project_completeness(row["project_id"], actor)
+        return updated
+
+    def delete_question(self, question_id: str, actor: dict) -> None:
+        if self.use_supabase:
+            res = self._supabase.table("client_questions").select("project_id").eq("id", question_id).execute()
+            if not res.data:
+                raise HTTPException(status_code=404, detail="Client question not found.")
+            pid = res.data[0]["project_id"]
+            self.get_project_raw(pid, actor)
+            self._supabase.table("client_questions").delete().eq("id", question_id).execute()
+        else:
+            with self._conn() as conn:
+                r = conn.execute("SELECT project_id FROM client_questions WHERE id = ?", (question_id,)).fetchone()
+                if not r:
+                    raise HTTPException(status_code=404, detail="Client question not found.")
+                pid = r["project_id"]
+                self.get_project_raw(pid, actor)
+                conn.execute("DELETE FROM client_questions WHERE id = ?", (question_id,))
+        self._recompute_project_completeness(pid, actor)
+
+    def get_public_clarification_bundle(self, project_id: str) -> Dict[str, Any]:
+        """Return ONLY public-safe clarification data (never raw private emails/internal notes)."""
+        if self.use_supabase:
+            res = self._supabase.table("projects").select("id,name,category,updated_at").eq("id", project_id).execute()
+            if not res.data:
+                raise HTTPException(status_code=404, detail="Clarification link not found.")
+            proj = res.data[0]
+            qs = self._supabase.table("client_questions").select(
+                "id,question_text,reason,related_requirement_code,priority,expected_response_type,status,client_answer"
+            ).eq("project_id", project_id).execute().data or []
+        else:
+            with self._conn() as conn:
+                p_row = conn.execute(
+                    "SELECT id, name, category, updated_at FROM projects WHERE id = ?",
+                    (project_id,),
+                ).fetchone()
+                if not p_row:
+                    raise HTTPException(status_code=404, detail="Clarification link not found.")
+                proj = dict(p_row)
+                qs = [
+                    dict(r)
+                    for r in conn.execute(
+                        """SELECT id, question_text, reason, related_requirement_code, priority,
+                           expected_response_type, status, client_answer
+                           FROM client_questions WHERE project_id = ?""",
+                        (project_id,),
+                    ).fetchall()
+                ]
+        return {
+            "project_id": proj["id"],
+            "project_name": proj["name"],
+            "category": proj["category"],
+            "questions": qs,
+        }
+
+    def submit_public_clarification_answers(self, project_id: str, answers: List[Dict[str, str]]) -> Dict[str, Any]:
+        bundle = self.get_public_clarification_bundle(project_id)
+        valid_ids = {q["id"] for q in bundle["questions"]}
+        now = _utc_now()
+        updated_count = 0
+        if self.use_supabase:
+            for item in answers:
+                if item["question_id"] in valid_ids and item["client_answer"].strip():
+                    self._supabase.table("client_questions").update(
+                        {"client_answer": item["client_answer"].strip(), "status": "answered", "updated_at": now}
+                    ).eq("id", item["question_id"]).eq("project_id", project_id).execute()
+                    updated_count += 1
+        else:
+            with self._conn() as conn:
+                for item in answers:
+                    if item["question_id"] in valid_ids and item["client_answer"].strip():
+                        conn.execute(
+                            "UPDATE client_questions SET client_answer = ?, status = 'answered', updated_at = ? WHERE id = ? AND project_id = ?",
+                            (item["client_answer"].strip(), now, item["question_id"], project_id),
+                        )
+                        updated_count += 1
+        return {"updated_count": updated_count, **self.get_public_clarification_bundle(project_id)}
+
+    def update_risk(self, risk_id: str, actor: dict, updates: Dict[str, Any]) -> Dict[str, Any]:
+        if self.use_supabase:
+            res = self._supabase.table("risks").select("*").eq("id", risk_id).execute()
+            if not res.data:
+                raise HTTPException(status_code=404, detail="Risk not found.")
+            row = res.data[0]
+        else:
+            with self._conn() as conn:
+                r = conn.execute("SELECT * FROM risks WHERE id = ?", (risk_id,)).fetchone()
+                if not r:
+                    raise HTTPException(status_code=404, detail="Risk not found.")
+                row = dict(r)
+        self.get_project_raw(row["project_id"], actor)
+        clean = {k: v for k, v in updates.items() if v is not None}
+        clean["updated_at"] = _utc_now()
+        if self.use_supabase:
+            return self._supabase.table("risks").update(clean).eq("id", risk_id).execute().data[0]
+        set_clause = ", ".join(f"{k} = ?" for k in clean.keys())
+        with self._conn() as conn:
+            conn.execute(f"UPDATE risks SET {set_clause} WHERE id = ?", (*clean.values(), risk_id))
+            d = dict(conn.execute("SELECT * FROM risks WHERE id = ?", (risk_id,)).fetchone())
+            d["is_source_supported"] = bool(d.get("is_source_supported"))
+            return d
+
+    # ---- Brief & Version History ----
+
+    def save_brief(
+        self,
+        project_id: str,
+        actor: dict,
+        sections: List[BriefSection],
+        summary: Optional[str] = None,
+        create_version: bool = False,
+        change_summary: str = "Manual brief edit",
+    ) -> Dict[str, Any]:
+        proj = self.get_project_raw(project_id, actor)
+        now = _utc_now()
+        serialized_sections = [s.model_dump() for s in sections]
+        update_payload: Dict[str, Any] = {
+            "brief_sections": serialized_sections,
+            "updated_at": now,
+        }
+        if summary is not None:
+            update_payload["summary"] = summary
+
+        if self.use_supabase:
+            self._supabase.table("projects").update(update_payload).eq("id", project_id).execute()
+        else:
+            with self._conn() as conn:
+                conn.execute(
+                    "UPDATE projects SET brief_sections = ?, summary = ?, updated_at = ? WHERE id = ?",
+                    (json.dumps(serialized_sections), summary if summary is not None else proj["summary"], now, project_id),
+                )
+
+        if create_version:
+            self.create_version(project_id, actor, change_summary)
+
+        return self.get_project_raw(project_id, actor)
+
+    def create_version(self, project_id: str, actor: dict, change_summary: str) -> Dict[str, Any]:
+        detail = self.get_project_detail(project_id, actor)
+        versions = detail["versions"]
+        next_num = (max((v["version_number"] for v in versions), default=0)) + 1
+        vid = _new_uuid()
+        now = _utc_now()
+        row = {
+            "id": vid,
+            "project_id": project_id,
+            "version_number": next_num,
+            "brief_snapshot": detail["project"]["brief_sections"],
+            "requirements_snapshot": detail["requirements"],
+            "change_summary": change_summary,
+            "created_by_user_id": actor.get("user_id"),
+            "created_at": now,
+        }
+        if self.use_supabase:
+            self._supabase.table("brief_versions").insert(row).execute()
+        else:
+            with self._conn() as conn:
+                conn.execute(
+                    """INSERT INTO brief_versions (id, project_id, version_number, brief_snapshot,
+                       requirements_snapshot, change_summary, created_by_user_id, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        vid, project_id, next_num, json.dumps(row["brief_snapshot"]),
+                        json.dumps(row["requirements_snapshot"]), change_summary, actor.get("user_id"), now,
+                    ),
+                )
+        self.add_activity(project_id, actor, "version_created", f"Saved brief version v{next_num}", change_summary)
+        return row
+
+    def list_versions(self, project_id: str, actor: dict) -> List[Dict[str, Any]]:
+        return self.get_project_detail(project_id, actor)["versions"]
+
+    def restore_version(self, project_id: str, version_id: str, actor: dict) -> Dict[str, Any]:
+        versions = self.list_versions(project_id, actor)
+        target = next((v for v in versions if v["id"] == version_id), None)
+        if not target:
+            raise HTTPException(status_code=404, detail="Version not found.")
+        sections = [BriefSection(**s) for s in target["brief_snapshot"]]
+        return self.save_brief(
+            project_id=project_id,
+            actor=actor,
+            sections=sections,
+            create_version=True,
+            change_summary=f"Restored from version v{target['version_number']}",
+        )
+
+    def regenerate_brief(self, project_id: str, actor: dict) -> Dict[str, Any]:
+        detail = self.get_project_detail(project_id, actor)
+        sections = regenerate_brief_from_project_detail(detail)
+        answered = sum(1 for q in detail["client_questions"] if q.get("status") == "answered")
+        return self.save_brief(
+            project_id=project_id,
+            actor=actor,
+            sections=sections,
+            create_version=True,
+            change_summary=f"Regenerated brief incorporating {answered} client clarification(s)",
+        )
+
+    # ---- Chat Persistence ----
+
+    def get_or_create_conversation(self, project_id: str, actor: dict, conversation_id: Optional[str] = None) -> Dict[str, Any]:
+        self.get_project_raw(project_id, actor)
+        if self.use_supabase:
+            if conversation_id:
+                res = self._supabase.table("chat_conversations").select("*").eq("id", conversation_id).eq("project_id", project_id).execute()
+                if res.data:
+                    return res.data[0]
+            res = (
+                self._supabase.table("chat_conversations").select("*")
+                .eq("project_id", project_id).eq("owner_session_id", actor["session_id"])
+                .order("updated_at", desc=True).limit(1).execute()
+            )
+            if res.data:
+                return res.data[0]
+            conv = {
+                "id": _new_uuid(),
+                "project_id": project_id,
+                "owner_session_id": actor["session_id"],
+                "title": "BriefReady Assistant",
+                "created_at": _utc_now(),
+                "updated_at": _utc_now(),
+            }
+            self._supabase.table("chat_conversations").insert(conv).execute()
+            return conv
+
+        with self._conn() as conn:
+            if conversation_id:
+                r = conn.execute(
+                    "SELECT * FROM chat_conversations WHERE id = ? AND project_id = ?",
+                    (conversation_id, project_id),
+                ).fetchone()
+                if r:
+                    return dict(r)
+            r = conn.execute(
+                "SELECT * FROM chat_conversations WHERE project_id = ? AND owner_session_id = ? ORDER BY updated_at DESC LIMIT 1",
+                (project_id, actor["session_id"]),
+            ).fetchone()
+            if r:
+                return dict(r)
+            cid = _new_uuid()
+            now = _utc_now()
+            conn.execute(
+                "INSERT INTO chat_conversations (id, project_id, owner_session_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (cid, project_id, actor["session_id"], "BriefReady Assistant", now, now),
+            )
+            return {
+                "id": cid,
+                "project_id": project_id,
+                "owner_session_id": actor["session_id"],
+                "title": "BriefReady Assistant",
+                "created_at": now,
+                "updated_at": now,
+            }
+
+    def list_chat_messages(self, project_id: str, actor: dict, conversation_id: Optional[str] = None) -> Dict[str, Any]:
+        conv = self.get_or_create_conversation(project_id, actor, conversation_id)
+        if self.use_supabase:
+            msgs = (
+                self._supabase.table("chat_messages").select("*")
+                .eq("conversation_id", conv["id"]).order("created_at").execute().data or []
+            )
+        else:
+            with self._conn() as conn:
+                rows = conn.execute(
+                    "SELECT * FROM chat_messages WHERE conversation_id = ? ORDER BY created_at ASC",
+                    (conv["id"],),
+                ).fetchall()
+                msgs = []
+                for r in rows:
+                    d = dict(r)
+                    if isinstance(d.get("proposed_action"), str) and d["proposed_action"]:
+                        d["proposed_action"] = json.loads(d["proposed_action"])
+                    d["action_applied"] = bool(d.get("action_applied"))
+                    msgs.append(d)
+        return {"conversation": conv, "messages": msgs}
+
+    def create_new_conversation(self, project_id: str, actor: dict) -> Dict[str, Any]:
+        self.get_project_raw(project_id, actor)
+        cid = _new_uuid()
+        now = _utc_now()
+        conv = {
+            "id": cid,
+            "project_id": project_id,
+            "owner_session_id": actor["session_id"],
+            "title": "BriefReady Assistant",
+            "created_at": now,
+            "updated_at": now,
+        }
+        if self.use_supabase:
+            self._supabase.table("chat_conversations").insert(conv).execute()
+        else:
+            with self._conn() as conn:
+                conn.execute(
+                    "INSERT INTO chat_conversations (id, project_id, owner_session_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    (cid, project_id, actor["session_id"], "BriefReady Assistant", now, now),
+                )
+        return conv
+
+    def append_chat_message(
+        self,
+        conversation_id: str,
+        project_id: str,
+        role: str,
+        content: str,
+        proposed_action: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        mid = _new_uuid()
+        now = _utc_now()
+        row = {
+            "id": mid,
+            "conversation_id": conversation_id,
+            "project_id": project_id,
+            "role": role,
+            "content": content,
+            "proposed_action": proposed_action,
+            "action_applied": False,
+            "created_at": now,
+        }
+        if self.use_supabase:
+            self._supabase.table("chat_messages").insert(row).execute()
+            self._supabase.table("chat_conversations").update({"updated_at": now}).eq("id", conversation_id).execute()
+        else:
+            with self._conn() as conn:
+                conn.execute(
+                    """INSERT INTO chat_messages (id, conversation_id, project_id, role, content, proposed_action, action_applied, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (mid, conversation_id, project_id, role, content, json.dumps(proposed_action) if proposed_action else None, 0, now),
+                )
+                conn.execute(
+                    "UPDATE chat_conversations SET updated_at = ? WHERE id = ?",
+                    (now, conversation_id),
+                )
+        return row
+
+    def get_chat_message(self, project_id: str, message_id: str) -> Optional[Dict[str, Any]]:
+        if self.use_supabase:
+            res = (
+                self._supabase.table("chat_messages")
+                .select("*")
+                .eq("id", message_id)
+                .eq("project_id", project_id)
+                .limit(1)
+                .execute()
+            )
+            return res.data[0] if res.data else None
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM chat_messages WHERE id = ? AND project_id = ?",
+                (message_id, project_id),
+            ).fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            if isinstance(d.get("proposed_action"), str) and d["proposed_action"]:
+                d["proposed_action"] = json.loads(d["proposed_action"])
+            d["action_applied"] = bool(d.get("action_applied"))
+            return d
+
+    def mark_chat_action_applied(self, message_id: str) -> None:
+        if self.use_supabase:
+            self._supabase.table("chat_messages").update({"action_applied": True}).eq("id", message_id).execute()
+        else:
+            with self._conn() as conn:
+                conn.execute("UPDATE chat_messages SET action_applied = 1 WHERE id = ?", (message_id,))
+
+
+_repo_instance: Optional[BriefRepository] = None
+
+
+def get_repository() -> BriefRepository:
+    global _repo_instance
+    if _repo_instance is None:
+        _repo_instance = BriefRepository()
+    return _repo_instance
