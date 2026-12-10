@@ -74,6 +74,12 @@ export const api = {
 
   listProjects: () => request<{ projects: ProjectSummary[]; session_id: string }>("/api/projects"),
 
+  createProject: (body: { name: string; category?: string; summary?: string }) =>
+    request<{ project: ProjectSummary; session_id: string }>("/api/projects", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
   loadDemoProject: () => request<ProjectDetail>("/api/demo/load", { method: "POST" }),
 
   getProject: (projectId: string) => request<ProjectDetail>(`/api/projects/${projectId}`),

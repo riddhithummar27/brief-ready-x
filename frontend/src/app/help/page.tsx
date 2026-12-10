@@ -10,12 +10,12 @@ const FAQS = [
     a: "Stage 3 of our pipeline deterministically checks every Confirmed, Unclear, and Contradictory quote against the raw client text. Any claim without a verbatim match is automatically flagged as 'Needs Verification'.",
   },
   {
-    q: "Can hackathon judges test the platform without registering?",
-    a: "Yes. Click 'Try Live Demo' on the landing page or go directly to New Analysis. Your data is isolated per browser session using HMAC-signed session tokens.",
+    q: "Can I use BriefReady X without creating an account?",
+    a: "Yes. Go directly to New Analysis or Workspace. Your projects are isolated per browser session using HMAC-signed session tokens.",
   },
   {
     q: "What file formats are supported for upload?",
-    a: "PDF (via PyMuPDF), Microsoft Word .docx (via python-docx), and plain-text .txt files up to 10 MB.",
+    a: "Photos (PNG, JPG, WEBP via Vision OCR), PDF (both text and scanned PDFs), Microsoft Word .docx, and .txt/.md files up to 10 MB.",
   },
   {
     q: "What happens when the BriefReady Assistant proposes a change?",
@@ -38,8 +38,8 @@ export default function HelpCenterPage() {
             Vague Request &rarr; Evidence Analysis &rarr; Edit Brief &rarr; Copy / Export
           </h2>
           <p className="text-sm text-white/80">
-            Start in New Analysis or load the NovaCart Live Demo, click highlighted phrases in the
-            left panel to inspect quotes, edit in TipTap, ask the floating Assistant, and export PDF.
+            Start in New Analysis by pasting a client request or uploading a Photo/PDF, inspect source
+            quotes, download Questions PDFs for clients, edit in TipTap, and export PDFs.
           </p>
           <div className="flex gap-2 pt-1">
             <Link href="/analyze">

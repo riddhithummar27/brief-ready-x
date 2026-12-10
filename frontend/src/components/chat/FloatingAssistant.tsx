@@ -25,12 +25,12 @@ import { useBriefStore } from "@/store/useBriefStore";
 import type { ChatMessageRecord, ProposedAction } from "@/types/brief";
 
 const SUGGESTED_PROMPTS = [
-  "Why is the payment gateway classified as missing?",
-  "What is unclear about order tracking?",
-  "What should I ask the client about refunds?",
-  "Why are these two statements conflicting?",
-  "What deliverables are needed for this project?",
-  "Make the project objectives more professional.",
+  "Which requirements are unclear or missing?",
+  "Are there any contradictions in this request?",
+  "Generate prioritized questions for the client.",
+  "What deliverables are needed for v1?",
+  "Summarize the main risks and scope boundaries.",
+  "Improve the project overview and objectives.",
 ];
 
 const ACCEPTED_CHAT_FILES = ".png,.jpg,.jpeg,.webp,.pdf,.docx,.txt,.md";
@@ -173,15 +173,21 @@ export function FloatingAssistant({ embedded = false }: { embedded?: boolean }) 
         typeof api?.listProjects === "function"
           ? await api.listProjects()
           : { projects: [], session_id: "" };
+      if (isCancelled?.()) return;
       if (list.projects.length > 0) {
         targetId = list.projects[0].id;
+        setProjectId(targetId);
+        setActiveProjectId(targetId);
       } else {
-        const demo = await api.loadDemoProject();
-        targetId = demo.project.id;
+        setConversationId(undefined);
+        setMessages([]);
+        const healthRes =
+          typeof api.health === "function" ? await api.health().catch(() => null) : null;
+        if (!isCancelled?.() && healthRes) {
+          setGeminiConfigured(healthRes.ai_configured ?? healthRes.gemini_configured);
+        }
+        return;
       }
-      if (isCancelled?.()) return;
-      setProjectId(targetId);
-      setActiveProjectId(targetId);
     }
     setConversationId(undefined);
     setMessages([]);
@@ -267,13 +273,22 @@ export function FloatingAssistant({ embedded = false }: { embedded?: boolean }) 
         if (list.projects.length > 0) {
           activePid = list.projects[0].id;
         } else {
-          const demo = await api.loadDemoProject();
-          activePid = demo.project.id;
+          const derivedName = fileToSend
+            ? fileToSend.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim().slice(0, 80) ||
+              "Scanned Requirement Project"
+            : "Requirement Assistant Chat";
+          const created = await api.createProject({
+            name: derivedName,
+            category: "Web Application",
+            summary: text ? text.slice(0, 300) : "Created from BriefReady Assistant session.",
+          });
+          activePid = created.project.id;
+          await queryClient.invalidateQueries({ queryKey: ["projects"] });
         }
         setProjectId(activePid);
         setActiveProjectId(activePid);
       } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : "Could not initialize session project.");
+        setErrorMsg(err instanceof Error ? err.message : "Could not initialize workspace project.");
         return;
       }
     }

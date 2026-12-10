@@ -112,7 +112,7 @@ export default function AuthPage() {
           <p className="text-sm text-[#555F72] dark:text-[#A1ABC2]">
             Sign in to sync briefs across devices, or{" "}
             <Link href="/dashboard" className="text-[#315EF5] font-medium underline">
-              explore the live demo without sign-in
+              continue to your workspace without signing in
             </Link>
             .
           </p>
@@ -197,7 +197,7 @@ export default function AuthPage() {
                     variant="secondary"
                     className="w-full bg-[#172443] hover:bg-[#315EF5] text-white"
                   >
-                    Explore Live Demo (No Sign-In) <ArrowRight className="w-4 h-4" />
+                    Open Workspace (No Sign-In) <ArrowRight className="w-4 h-4" />
                   </Button>
                 </Link>
               </div>

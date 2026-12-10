@@ -384,20 +384,6 @@ export function AnalysisWorkspace({
       }
     >
       <div className="space-y-4">
-        {project.is_demo && (
-          <div className="rounded-xl border border-[#8768E8]/35 bg-[#8768E8]/10 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="text-ink font-medium">
-              <strong>Live Demo Mode:</strong> Explore NovaCart&apos;s evidence-grounded analysis,
-              contradictions, and editable brief—or{" "}
-              <Link href="/analyze" className="text-[#4169E1] underline font-semibold">
-                paste your own request
-              </Link>
-              .
-            </span>
-            <Badge variant="violet">SAMPLE E-COMMERCE PROJECT</Badge>
-          </div>
-        )}
-
         {/* Three-Column Analysis Workspace */}
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
           {/* LEFT COLUMN: Original Client Request with Clickable Highlighted Quotes */}

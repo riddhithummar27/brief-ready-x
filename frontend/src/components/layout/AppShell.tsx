@@ -63,7 +63,6 @@ export function AppShell({
     (acc, p) => acc + (p.unresolved_questions_count ?? 0),
     0
   );
-  const hasDemo = projects.some((p) => p.is_demo);
 
   const navItems = [
     {
@@ -180,7 +179,7 @@ export function AppShell({
         <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[#F1F4FA] dark:bg-[#1D2A4A] border border-[#E2E6F0] dark:border-[#3A4667]">
           <span className="w-2 h-2 rounded-full bg-[#20A779] shrink-0" />
           <span className="text-xs font-semibold text-[#172443] dark:text-white truncate">
-            {hasDemo ? "Demo Mode: Sample Data" : "Session Workspace Active"}
+            Session Workspace Active
           </span>
         </div>
         <p className="text-xs text-[#555F72] dark:text-[#A1ABC2] leading-relaxed">

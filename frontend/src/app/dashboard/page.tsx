@@ -2,7 +2,6 @@
 
 import React, { useMemo, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import {
   AlertTriangle,
@@ -11,7 +10,6 @@ import {
   HelpCircle,
   PlusCircle,
   Search,
-  Zap,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { Button } from "@/components/ui/primitives";
@@ -45,12 +43,10 @@ function barColorClass(score: number): string {
 }
 
 export default function DashboardPage() {
-  const router = useRouter();
-  const [demoLoading, setDemoLoading] = useState(false);
   const [selectedBreakdownId, setSelectedBreakdownId] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [riskFilter, setRiskFilter] = useState<"all" | "High" | "Medium" | "Low">("all");
-  const { setActiveProjectId, pushToast } = useBriefStore();
+  const { setActiveProjectId } = useBriefStore();
 
   const { data, isLoading } = useQuery({
     queryKey: ["projects"],
@@ -128,23 +124,6 @@ export default function DashboardPage() {
     });
   }, [projects, searchQuery, riskFilter]);
 
-  const handleLoadDemo = async () => {
-    try {
-      setDemoLoading(true);
-      const detail = await api.loadDemoProject();
-      setActiveProjectId(detail.project.id);
-      router.push(`/projects/${detail.project.id}`);
-    } catch (err) {
-      pushToast({
-        title: "Failed to load demo",
-        description: err instanceof Error ? err.message : "Backend unavailable",
-        variant: "error",
-      });
-    } finally {
-      setDemoLoading(false);
-    }
-  };
-
   return (
     <AppShell>
       <div className="flex flex-col gap-8">
@@ -160,16 +139,6 @@ export default function DashboardPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-auto">
-            <Button
-              variant="outline"
-              size="md"
-              onClick={handleLoadDemo}
-              disabled={demoLoading}
-              className="rounded-lg border-[#C4C5D8] bg-white hover:bg-[#EAF0FF] text-[#172443]"
-            >
-              <Zap className="w-4 h-4 text-[#315EF5]" />
-              {demoLoading ? "Loading Demo..." : "Try Live Demo"}
-            </Button>
             <Link
               href="/analyze"
               className="inline-flex items-center justify-center gap-2 px-5 h-10 rounded-lg bg-[#315EF5] text-white text-sm font-semibold hover:bg-[#172443] transition-colors duration-150"
@@ -274,12 +243,9 @@ export default function DashboardPage() {
             {breakdownRows.length === 0 ? (
               <div className="flex-1 flex flex-col items-center justify-center text-center py-8 gap-3 border border-dashed border-[#E2E6F0] dark:border-[#3A4667] rounded-xl bg-[#F7F8FA] dark:bg-[#1D2A4A]/40 px-4">
                 <p className="text-sm text-[#555F72] dark:text-[#A1ABC2]">
-                  Analyze a requirement or load the Live Demo to populate category completeness scores.
+                  Analyze a real client requirement or upload a Photo/PDF to populate category completeness scores.
                 </p>
                 <div className="flex flex-wrap justify-center gap-2">
-                  <Button size="sm" variant="outline" onClick={handleLoadDemo} disabled={demoLoading}>
-                    {demoLoading ? "Loading..." : "Load Demo Sample"}
-                  </Button>
                   <Link href="/analyze">
                     <Button size="sm">New Analysis</Button>
                   </Link>
@@ -442,9 +408,6 @@ export default function DashboardPage() {
                       </p>
                       {projects.length === 0 && (
                         <div className="flex justify-center gap-2">
-                          <Button size="sm" variant="outline" onClick={handleLoadDemo} disabled={demoLoading}>
-                            {demoLoading ? "Loading..." : "Try Live Demo"}
-                          </Button>
                           <Link href="/analyze">
                             <Button size="sm">New Analysis</Button>
                           </Link>
@@ -467,14 +430,7 @@ export default function DashboardPage() {
                         className="hover:bg-[#F1F4FA] dark:hover:bg-[#1D2A4A]/60 transition-colors duration-150"
                       >
                         <td className="px-6 py-4 text-sm font-semibold text-[#172443] dark:text-white">
-                          <div className="flex items-center gap-2">
-                            <span>{p.name}</span>
-                            {p.is_demo && (
-                              <span className="font-mono text-[10px] px-2 py-0.5 rounded-full bg-[#EAF0FF] text-[#315EF5]">
-                                DEMO
-                              </span>
-                            )}
-                          </div>
+                          <span>{p.name}</span>
                         </td>
                         <td className="px-6 py-4 text-[13px] text-[#555F72] dark:text-[#A1ABC2] tabular-nums">
                           {formattedDate}

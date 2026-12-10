@@ -3,7 +3,6 @@
 import React, { useEffect, useState } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import {
   ArrowRight,
   CheckCircle2,
@@ -17,7 +16,7 @@ import {
 } from "lucide-react";
 import { BriefReadyLogo } from "@/components/brand/BriefReadyLogo";
 import { api } from "@/lib/api";
-import { useBriefStore } from "@/store/useBriefStore";
+import type { ProjectDetail, RequirementRecord } from "@/types/brief";
 
 const HeroDocument3D = dynamic(
   () => import("@/components/three/HeroDocument3D").then((m) => m.HeroDocument3D),
@@ -31,77 +30,31 @@ const HeroDocument3D = dynamic(
   }
 );
 
-type PreviewTabKey = "confirmed" | "unclear" | "missing" | "contradictions";
-
-const PREVIEW_DATA: Record<
-  PreviewTabKey,
-  Array<{ title: string; evidence: string; badge: string; tone: string; desc: string }>
-> = {
-  confirmed: [
-    {
-      title: "User Authentication",
-      evidence: '"Users should be able to log in"',
-      badge: "98% Conf.",
-      tone: "bg-success-soft text-on-success-soft",
-      desc: "Account login flow explicitly requested.",
-    },
-    {
-      title: "Order Status Tracking",
-      evidence: '"...and track orders."',
-      badge: "94% Conf.",
-      tone: "bg-success-soft text-on-success-soft",
-      desc: "Post-purchase order tracking view required.",
-    },
-  ],
-  unclear: [
-    {
-      title: "Payment Gateway & Currencies",
-      evidence: '"modern payment system"',
-      badge: "Needs Clarification",
-      tone: "bg-warning-soft text-on-warning-soft",
-      desc: "Missing provider (Stripe/PayPal), currency list, and refund rules.",
-    },
-    {
-      title: "Reference Benchmark Scope",
-      evidence: '"similar to Amazon"',
-      badge: "High Scope Risk",
-      tone: "bg-warning-soft text-on-warning-soft",
-      desc: "Unclear if multi-vendor marketplace or single-storefront.",
-    },
-  ],
-  missing: [
-    {
-      title: "Project Deadline & Milestones",
-      evidence: "Not specified in source text",
-      badge: "Critical Missing",
-      tone: "bg-danger-soft text-on-danger-soft",
-      desc: "No target launch date or phased delivery constraint supplied.",
-    },
-    {
-      title: "Backup & Error Recovery",
-      evidence: "Not specified in source text",
-      badge: "Important Missing",
-      tone: "bg-danger-soft text-on-danger-soft",
-      desc: "No SLA, failed payment retry, or backup policy defined.",
-    },
-  ],
-  contradictions: [
-    {
-      title: "Report Access Permissions",
-      evidence: '"Only admins can access reports" vs "every registered user should be able to download reports"',
-      badge: "Conflict",
-      tone: "bg-danger-soft text-on-danger-soft",
-      desc: "Direct role-permission conflict requiring client sign-off.",
-    },
-  ],
-};
+type PreviewTabKey = "confirmed" | "unclear" | "missing" | "contradictory";
 
 export default function LandingPage() {
-  const router = useRouter();
-  const [demoLoading, setDemoLoading] = useState(false);
   const [highlightAmbiguities, setHighlightAmbiguities] = useState(false);
   const [activePreviewTab, setActivePreviewTab] = useState<PreviewTabKey>("confirmed");
-  const { setActiveProjectId, pushToast } = useBriefStore();
+  const [latestDetail, setLatestDetail] = useState<ProjectDetail | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    if (typeof api?.listProjects === "function") {
+      api
+        .listProjects()
+        .then((res) => {
+          if (!active || !res.projects?.length) return;
+          return api.getProject(res.projects[0].id);
+        })
+        .then((detail) => {
+          if (active && detail) setLatestDetail(detail);
+        })
+        .catch(() => {});
+    }
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     const sections = document.querySelectorAll(".reveal-section");
@@ -124,24 +77,10 @@ export default function LandingPage() {
     return () => obs.disconnect();
   }, []);
 
-  const handleTryDemo = async () => {
-    try {
-      setDemoLoading(true);
-      const detail = await api.loadDemoProject();
-      setActiveProjectId(detail.project.id);
-      router.push(`/projects/${detail.project.id}`);
-    } catch (err) {
-      pushToast({
-        title: "Demo initialization failed",
-        description: err instanceof Error ? err.message : "Make sure the FastAPI server is running.",
-        variant: "error",
-      });
-    } finally {
-      setDemoLoading(false);
-    }
-  };
+  const reqsByClass = (key: PreviewTabKey): RequirementRecord[] =>
+    (latestDetail?.requirements || []).filter((r) => r.classification === key);
 
-  const previewItems = PREVIEW_DATA[activePreviewTab] || [];
+  const previewItems = reqsByClass(activePreviewTab);
 
   return (
     <div className="bg-light-surface text-light-on-surface font-body antialiased selection:bg-soft-blue selection:text-deep-navy min-h-screen flex flex-col">
@@ -186,14 +125,12 @@ export default function LandingPage() {
           </nav>
 
           <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={handleTryDemo}
-              disabled={demoLoading}
-              className="hidden sm:inline-flex items-center justify-center px-4 py-2 rounded bg-light-surface-lowest text-deep-navy border border-border-strong font-label text-[14px] font-semibold hover:bg-soft-blue transition-colors disabled:opacity-60"
+            <Link
+              href="/dashboard"
+              className="hidden sm:inline-flex items-center justify-center px-4 py-2 rounded bg-light-surface-lowest text-deep-navy border border-border-strong font-label text-[14px] font-semibold hover:bg-soft-blue transition-colors"
             >
-              {demoLoading ? "Loading Demo..." : "Try Live Demo"}
-            </button>
+              Open Workspace
+            </Link>
             <Link
               href="/analyze"
               className="inline-flex items-center justify-center gap-1 px-3 sm:px-4 py-2 rounded bg-light-primary text-light-on-primary font-label text-[14px] font-semibold hover:bg-deep-navy transition-colors"
@@ -587,65 +524,101 @@ export default function LandingPage() {
             </div>
 
             <div className="bg-light-surface border border-border-subtle rounded-xl overflow-hidden">
-              <div className="bg-light-surface-lowest border-b border-border-subtle px-6 py-4 flex flex-wrap items-center justify-between gap-4">
-                <div className="flex items-center gap-4">
-                  <span className="font-title text-[16px] font-semibold text-deep-navy">
-                    OmniCart E-Commerce Platform
-                  </span>
-                  <span className="font-mono text-[12px] text-warning-text bg-warning-soft px-2.5 py-1 rounded-full">
-                    Completeness: 42%
-                  </span>
-                </div>
-                <div role="tablist" aria-label="X-Ray Categories" className="flex flex-wrap items-center gap-1.5">
-                  {(
-                    [
-                      { key: "confirmed", label: "Confirmed (2)" },
-                      { key: "unclear", label: "Unclear (2)" },
-                      { key: "missing", label: "Missing (2)" },
-                      { key: "contradictions", label: "Contradictions (1)" },
-                    ] as const
-                  ).map((t) => (
-                    <button
-                      key={t.key}
-                      type="button"
-                      role="tab"
-                      aria-selected={activePreviewTab === t.key}
-                      onClick={() => setActivePreviewTab(t.key)}
-                      className={
-                        activePreviewTab === t.key
-                          ? "px-3.5 py-1.5 rounded bg-primary-blue text-on-primary-blue font-label text-[12px] font-semibold"
-                          : "px-3.5 py-1.5 rounded bg-light-surface-low text-muted-text font-label text-[12px] font-semibold hover:text-deep-navy"
-                      }
-                    >
-                      {t.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="p-6 grid grid-cols-1 md:grid-cols-2 gap-4">
-                {previewItems.map((item) => (
-                  <article
-                    key={item.title}
-                    className="bg-light-surface-lowest border border-border-subtle rounded-lg p-6 flex flex-col gap-2"
-                  >
-                    <header className="flex items-start justify-between gap-2">
-                      <h3 className="font-title text-[16px] font-semibold text-deep-navy">
-                        {item.title}
-                      </h3>
-                      <span className={`font-label text-[12px] font-semibold px-2.5 py-1 rounded-full ${item.tone}`}>
-                        {item.badge}
+              {latestDetail ? (
+                <>
+                  <div className="bg-light-surface-lowest border-b border-border-subtle px-6 py-4 flex flex-wrap items-center justify-between gap-4">
+                    <div className="flex items-center gap-4">
+                      <span className="font-title text-[16px] font-semibold text-deep-navy">
+                        {latestDetail.project.name}
                       </span>
-                    </header>
-                    <p className="font-body text-[15px] text-main-text">{item.desc}</p>
-                    <div className="bg-light-surface-low border border-border-subtle rounded p-2.5">
-                      <span className="font-mono text-[12px] text-muted-text">
-                        Evidence: {item.evidence}
+                      <span className="font-mono text-[12px] text-primary-blue bg-soft-blue px-2.5 py-1 rounded-full">
+                        Completeness: {latestDetail.project.completeness_score}%
                       </span>
                     </div>
-                  </article>
-                ))}
-              </div>
+                    <div role="tablist" aria-label="X-Ray Categories" className="flex flex-wrap items-center gap-1.5">
+                      {(
+                        [
+                          { key: "confirmed", label: `Confirmed (${reqsByClass("confirmed").length})` },
+                          { key: "unclear", label: `Unclear (${reqsByClass("unclear").length})` },
+                          { key: "missing", label: `Missing (${reqsByClass("missing").length})` },
+                          { key: "contradictory", label: `Contradictions (${reqsByClass("contradictory").length})` },
+                        ] as const
+                      ).map((t) => (
+                        <button
+                          key={t.key}
+                          type="button"
+                          role="tab"
+                          aria-selected={activePreviewTab === t.key}
+                          onClick={() => setActivePreviewTab(t.key)}
+                          className={
+                            activePreviewTab === t.key
+                              ? "px-3.5 py-1.5 rounded bg-primary-blue text-on-primary-blue font-label text-[12px] font-semibold"
+                              : "px-3.5 py-1.5 rounded bg-light-surface-low text-muted-text font-label text-[12px] font-semibold hover:text-deep-navy"
+                          }
+                        >
+                          {t.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="p-6 grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {previewItems.length === 0 ? (
+                      <div className="md:col-span-2 text-center py-6 font-body text-[14px] text-light-on-surface-variant">
+                        No items classified in this category for {latestDetail.project.name}.
+                      </div>
+                    ) : (
+                      previewItems.slice(0, 4).map((item) => (
+                        <article
+                          key={item.id}
+                          className="bg-light-surface-lowest border border-border-subtle rounded-lg p-6 flex flex-col gap-2"
+                        >
+                          <header className="flex items-start justify-between gap-2">
+                            <h3 className="font-title text-[16px] font-semibold text-deep-navy">
+                              {item.title}
+                            </h3>
+                            <span
+                              className={`font-label text-[12px] font-semibold px-2.5 py-1 rounded-full ${
+                                item.classification === "confirmed"
+                                  ? "bg-success-soft text-on-success-soft"
+                                  : item.classification === "unclear"
+                                  ? "bg-warning-soft text-on-warning-soft"
+                                  : "bg-danger-soft text-on-danger-soft"
+                              }`}
+                            >
+                              {item.priority.toUpperCase()}
+                            </span>
+                          </header>
+                          <p className="font-body text-[15px] text-main-text">{item.description}</p>
+                          <div className="bg-light-surface-low border border-border-subtle rounded p-2.5">
+                            <span className="font-mono text-[12px] text-muted-text">
+                              Evidence:{" "}
+                              {item.evidence?.[0]?.quote || item.clarification || "Not specified in source text"}
+                            </span>
+                          </div>
+                        </article>
+                      ))
+                    )}
+                  </div>
+                </>
+              ) : (
+                <div className="p-10 text-center flex flex-col items-center gap-4">
+                  <p className="font-title text-[16px] font-semibold text-deep-navy">
+                    No analyzed projects in your workspace yet
+                  </p>
+                  <p className="font-body text-[14px] text-light-on-surface-variant max-w-lg">
+                    Paste your client&rsquo;s email or upload a Photo/PDF in New Analysis to see live
+                    Confirmed, Unclear, Missing, and Contradiction findings here.
+                  </p>
+                  <Link
+                    href="/analyze"
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded bg-light-primary text-light-on-primary font-label text-[14px] font-semibold hover:bg-deep-navy transition-colors"
+                  >
+                    <span>Analyze Your First Request</span>
+                    <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                  </Link>
+                </div>
+              )}
             </div>
           </div>
         </section>
@@ -735,7 +708,7 @@ export default function LandingPage() {
               href="/dashboard"
               className="font-label text-[12px] font-semibold text-muted-text hover:text-deep-navy"
             >
-              Workspace Demo
+              Workspace
             </Link>
             <Link
               href="/analyze"

@@ -2,11 +2,10 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
-import { Menu, Moon, Sun, X, Zap } from "lucide-react";
+import { usePathname } from "next/navigation";
+import { Menu, Moon, Sun, X } from "lucide-react";
 import { BriefReadyLogo } from "@/components/brand/BriefReadyLogo";
 import { Button, cn } from "@/components/ui/primitives";
-import { api } from "@/lib/api";
 import { useBriefStore } from "@/store/useBriefStore";
 
 const NAV_LINKS = [
@@ -19,27 +18,8 @@ const NAV_LINKS = [
 
 export function PublicNav() {
   const pathname = usePathname();
-  const router = useRouter();
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [demoLoading, setDemoLoading] = useState(false);
-  const { darkMode, toggleDarkMode, setActiveProjectId, pushToast } = useBriefStore();
-
-  const handleTryDemo = async () => {
-    try {
-      setDemoLoading(true);
-      const detail = await api.loadDemoProject();
-      setActiveProjectId(detail.project.id);
-      router.push(`/projects/${detail.project.id}`);
-    } catch (err) {
-      pushToast({
-        title: "Could not load Live Demo",
-        description: err instanceof Error ? err.message : "Backend API may be offline.",
-        variant: "error",
-      });
-    } finally {
-      setDemoLoading(false);
-    }
-  };
+  const { darkMode, toggleDarkMode } = useBriefStore();
 
   return (
     <header className="sticky top-0 z-40 border-b border-[#E2E6F0] dark:border-[#232F4F] bg-white/95 dark:bg-[#172443]/95 backdrop-blur-md">
@@ -84,13 +64,14 @@ export function PublicNav() {
               Sign In
             </Button>
           </Link>
-          <Button variant="outline" size="sm" onClick={handleTryDemo} disabled={demoLoading}>
-            <Zap className="w-3.5 h-3.5 text-[#4169E1]" />
-            {demoLoading ? "Loading Demo..." : "Try Live Demo"}
-          </Button>
+          <Link href="/dashboard">
+            <Button variant="outline" size="sm">
+              Workspace
+            </Button>
+          </Link>
           <Link href="/analyze">
             <Button variant="primary" size="sm">
-              Start From Scratch
+              New Analysis
             </Button>
           </Link>
         </div>
@@ -118,12 +99,14 @@ export function PublicNav() {
             </Link>
           ))}
           <div className="pt-2 flex flex-col gap-2">
-            <Button variant="outline" onClick={handleTryDemo} disabled={demoLoading}>
-              {demoLoading ? "Loading Demo..." : "Try Live Demo"}
-            </Button>
+            <Link href="/dashboard" onClick={() => setMobileOpen(false)}>
+              <Button variant="outline" className="w-full">
+                Workspace
+              </Button>
+            </Link>
             <Link href="/analyze" onClick={() => setMobileOpen(false)}>
               <Button variant="primary" className="w-full">
-                Start From Scratch
+                New Analysis
               </Button>
             </Link>
           </div>

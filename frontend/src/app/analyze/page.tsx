@@ -1,40 +1,23 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   AlertCircle,
-  Copy,
   FileText,
   Network,
   ScanText,
-  Sparkles,
   Upload,
   X,
-  Zap,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
-import { Button } from "@/components/ui/primitives";
 import { api } from "@/lib/api";
 import { useBriefStore } from "@/store/useBriefStore";
 
-const EXAMPLE_ECOM_TEXT =
-  "I need a modern e-commerce website where users can buy products. It should have login, payment, an admin panel, and order tracking. Make it simple, attractive, and user-friendly. Only administrators can access reports, though every registered user should be able to download reports.";
-
-const EXAMPLE_CHAT_TEXT =
-  "Build an app where users can communicate in real time. Users should be able to log in, create channels, and share files. Make it fast and modern.";
-
-const EXAMPLE_RELAY_TEXT = `Hi team, we need to build a B2B SaaS client onboarding portal called RelayDesk.
-Clients should log in via magic link or Google SSO, upload onboarding documents, and track task milestones in real time.
-Account managers must approve every submitted document before the client can move to the next onboarding step.
-At the same time, onboarding workflows should automatically advance immediately after upload without waiting for staff review so clients never get blocked.
-We also need automated email notifications, Slack alerts for urgent blockers, and a reporting dashboard for leadership.
-Please make it enterprise-grade, GDPR compliant, and ready in 6 weeks.`;
-
 const CATEGORIES = [
+  "Web Application",
   "E-Commerce & Marketplace",
   "SaaS Web Application",
-  "Web Application",
   "Mobile Application",
   "FinTech & Payments",
   "Healthcare",
@@ -81,210 +64,20 @@ const SCAN_STATUS_STEPS = [
   "Agent 5 & 6: Scoring completeness & verifying source evidence...",
 ];
 
-type FindingType = "confirmed" | "unclear" | "missing" | "contradiction";
-
-interface PreScanFinding {
-  type: FindingType;
-  title: string;
-  category: string;
-  confidence: string;
-  severity: string;
-  evidence: string;
-  desc: string;
-  clarification: string;
-}
-
-interface PreScanQuestion {
-  priority: "Critical" | "Important";
-  q: string;
-  why: string;
-  related: string;
-}
-
-function runClientPreScan(raw: string): {
-  findings: PreScanFinding[];
-  questions: PreScanQuestion[];
-  score: number;
-} {
-  const text = (raw || "").trim();
-  const lower = text.toLowerCase();
-  const findings: PreScanFinding[] = [];
-  const questions: PreScanQuestion[] = [];
-
-  if (!text) {
-    return { findings, questions, score: 0 };
-  }
-
-  const confirmedPatterns = [
-    { re: /(log\s?in|sign\s?in|authentication|sso|magic link|register)/i, title: "User Authentication", cat: "Functional" },
-    { re: /(buy products|checkout|cart|purchase)/i, title: "Product Purchase Flow", cat: "Functional" },
-    { re: /(admin panel|administrator|account manager|dashboard)/i, title: "Admin / Staff Control Panel", cat: "Roles" },
-    { re: /(order tracking|track orders|delivery|task milestones)/i, title: "Tracking & Progress View", cat: "Functional" },
-    { re: /(chat|message|communicate|messaging|notifications|slack)/i, title: "Messaging & Notifications", cat: "Functional" },
-  ];
-
-  confirmedPatterns.forEach((p) => {
-    const m = text.match(p.re);
-    if (m) {
-      findings.push({
-        type: "confirmed",
-        title: p.title,
-        category: p.cat,
-        confidence: "95%",
-        severity: "Verified",
-        evidence: `"${m[0]}"`,
-        desc: `Explicitly stated in client request under ${p.cat.toLowerCase()}.`,
-        clarification: "No clarification needed unless sub-flows are added.",
-      });
-    }
-  });
-
-  const vaguePatterns = [
-    {
-      re: /(modern payment|payment integration|payment system|payment)/i,
-      title: "Payment Gateway & Refund Policy",
-      q: "Which payment gateway (Stripe, PayPal, local) and currencies are required, and how are refunds handled?",
-      why: "Gateway APIs, PCI scope, and fee structures vary significantly.",
-    },
-    {
-      re: /(similar to amazon|like uber|like airbnb)/i,
-      title: "Unbounded Reference Benchmark",
-      q: "Which specific workflows from the reference platform are in scope for v1?",
-      why: "Marketplace benchmarks can expand scope by 10x if unbounded.",
-    },
-    {
-      re: /(modern|simple|attractive|user-friendly|fast and modern|enterprise-grade)/i,
-      title: "Subjective UX / Quality Terms",
-      q: "Are there specific accessibility targets (WCAG AA), latency SLAs, or brand guidelines to follow?",
-      why: "Subjective adjectives cannot be tested as acceptance criteria.",
-    },
-  ];
-
-  vaguePatterns.forEach((p) => {
-    const m = text.match(p.re);
-    if (m) {
-      findings.push({
-        type: "unclear",
-        title: p.title,
-        category: "Ambiguity",
-        confidence: "88%",
-        severity: "High",
-        evidence: `"${m[0]}"`,
-        desc: "Statement exists in request but lacks actionable technical parameters.",
-        clarification: p.q,
-      });
-      questions.push({ priority: "Critical", q: p.q, why: p.why, related: p.title });
-    }
-  });
-
-  if (
-    (/only admin/i.test(lower) || /administrators can access/i.test(lower)) &&
-    /every registered user/i.test(lower)
-  ) {
-    findings.push({
-      type: "contradiction",
-      title: "Conflicting Report Access Permissions",
-      category: "Security / Roles",
-      confidence: "99%",
-      severity: "Critical",
-      evidence:
-        '"Only administrators can access reports" vs. "every registered user should be able to download reports"',
-      desc: "Two statements directly contradict each other regarding who can access/download reports.",
-      clarification:
-        "Confirm whether standard users can download personal order receipts while admins access global reports.",
-    });
-    questions.push({
-      priority: "Critical",
-      q: "Should standard registered users only download their own receipts, or global reports?",
-      why: "Direct security & RBAC conflict detected in requirements.",
-      related: "Report Access",
-    });
-  } else if (/approve every submitted/i.test(lower) && /automatically advance immediately/i.test(lower)) {
-    findings.push({
-      type: "contradiction",
-      title: "Conflicting Approval Gate Workflow",
-      category: "Workflow Logic",
-      confidence: "98%",
-      severity: "Critical",
-      evidence:
-        '"Account managers must approve every submitted document" vs. "automatically advance immediately after upload without waiting"',
-      desc: "Manual manager approval conflicts directly with automatic workflow progression.",
-      clarification: "Define whether auto-advance applies only to low-risk files or if manager review is post-step.",
-    });
-    questions.push({
-      priority: "Critical",
-      q: "Should workflows pause for account manager approval or auto-advance immediately after upload?",
-      why: "Direct workflow state contradiction detected in onboarding rules.",
-      related: "Workflow Gate",
-    });
-  }
-
-  const missingChecks = [
-    {
-      re: /(deadline|launch|timeline|weeks|months|date)/i,
-      title: "Delivery Timeline & Milestones",
-      prio: "Critical" as const,
-      q: "What is the target launch date or phased milestone schedule?",
-    },
-    {
-      re: /(role|permission|rbac|moderator|vendor)/i,
-      title: "Complete User Role Matrix",
-      prio: "Important" as const,
-      q: "What exact permissions apply to Guest, Customer, and Admin roles?",
-    },
-    {
-      re: /(fail|error|retry|backup|recovery|sla)/i,
-      title: "Error Handling & Recovery",
-      prio: "Important" as const,
-      q: "What should happen when a payment fails or an external service is unreachable?",
-    },
-  ];
-
-  missingChecks.forEach((m) => {
-    if (!m.re.test(lower)) {
-      findings.push({
-        type: "missing",
-        title: m.title,
-        category: "Missing Spec",
-        confidence: "100%",
-        severity: m.prio,
-        evidence: "Not specified in source text",
-        desc: `No information provided for ${m.title.toLowerCase()}. Marked as To Be Confirmed.`,
-        clarification: m.q,
-      });
-      questions.push({
-        priority: m.prio,
-        q: m.q,
-        why: `Missing ${m.title.toLowerCase()} creates scope and estimation risk.`,
-        related: m.title,
-      });
-    }
-  });
-
-  const confirmedCount = findings.filter((f) => f.type === "confirmed").length;
-  const total = Math.max(findings.length, 1);
-  const score = Math.min(92, Math.max(24, Math.round((confirmedCount / total) * 100)));
-
-  return { findings, questions, score };
-}
-
 export default function NewAnalysisPage() {
   const router = useRouter();
   const { setActiveProjectId, pushToast } = useBriefStore();
 
-  const [projectName, setProjectName] = useState("OmniCart E-Commerce Platform");
-  const [category, setCategory] = useState("E-Commerce & Marketplace");
-  const [requestText, setRequestText] = useState(EXAMPLE_ECOM_TEXT);
+  const [projectName, setProjectName] = useState("");
+  const [category, setCategory] = useState("Web Application");
+  const [requestText, setRequestText] = useState("");
   const [additionalContext, setAdditionalContext] = useState("");
   const [analysisDepth, setAnalysisDepth] = useState<"rapid" | "standard" | "deep">("standard");
   const [file, setFile] = useState<File | null>(null);
 
-  const [activeFilter, setActiveFilter] = useState<"all" | FindingType>("all");
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [scanStepIdx, setScanStepIdx] = useState(0);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
-  const [demoLoading, setDemoLoading] = useState(false);
-  const [copiedQuestions, setCopiedQuestions] = useState(false);
 
   useEffect(() => {
     if (!isAnalyzing) return;
@@ -294,13 +87,6 @@ export default function NewAnalysisPage() {
     }, 1500);
     return () => clearInterval(interval);
   }, [isAnalyzing]);
-
-  const preScan = useMemo(() => runClientPreScan(requestText), [requestText]);
-
-  const filteredFindings = useMemo(() => {
-    if (activeFilter === "all") return preScan.findings;
-    return preScan.findings.filter((f) => f.type === activeFilter);
-  }, [preScan.findings, activeFilter]);
 
   const handleFilePick = (picked: File | null) => {
     if (!picked) return;
@@ -331,6 +117,10 @@ export default function NewAnalysisPage() {
       return;
     }
     setFile(picked);
+    if (!projectName.trim()) {
+      const derived = picked.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim();
+      if (derived.length >= 2) setProjectName(derived.slice(0, 80));
+    }
     if (lower.endsWith(".txt") || lower.endsWith(".md")) {
       const reader = new FileReader();
       reader.onload = (ev) => {
@@ -338,47 +128,6 @@ export default function NewAnalysisPage() {
         if (content.trim()) setRequestText(content);
       };
       reader.readAsText(picked);
-    }
-  };
-
-  const handleLoadRelayExample = () => {
-    setProjectName("RelayDesk Onboarding Portal");
-    setCategory("Web Application");
-    setRequestText(EXAMPLE_RELAY_TEXT);
-    setAdditionalContext("Target launch: Q2. Team: 2 full-stack engineers + 1 designer.");
-    setErrorBanner(null);
-  };
-
-  const handleLoadEcomExample = () => {
-    setProjectName("OmniCart E-Commerce Platform");
-    setCategory("E-Commerce & Marketplace");
-    setRequestText(EXAMPLE_ECOM_TEXT);
-    setAdditionalContext("");
-    setErrorBanner(null);
-  };
-
-  const handleLoadChatExample = () => {
-    setProjectName("PulseChat Team Messaging");
-    setCategory("SaaS Web Application");
-    setRequestText(EXAMPLE_CHAT_TEXT);
-    setAdditionalContext("");
-    setErrorBanner(null);
-  };
-
-  const handleTryDemoFallback = async () => {
-    try {
-      setDemoLoading(true);
-      const detail = await api.loadDemoProject();
-      setActiveProjectId(detail.project.id);
-      router.push(`/projects/${detail.project.id}`);
-    } catch (err) {
-      pushToast({
-        title: "Failed to load Live Demo",
-        description: err instanceof Error ? err.message : "Backend unavailable",
-        variant: "error",
-      });
-    } finally {
-      setDemoLoading(false);
     }
   };
 
@@ -391,7 +140,9 @@ export default function NewAnalysisPage() {
       return;
     }
     if (!file && requestText.trim().length < 15) {
-      setErrorBanner("Please paste a client project request (min 15 chars) or upload a PDF/DOCX/TXT document.");
+      setErrorBanner(
+        "Please paste a client project request (min 15 chars) or upload a Photo, PDF, DOCX, or TXT document."
+      );
       return;
     }
 
@@ -419,32 +170,6 @@ export default function NewAnalysisPage() {
     }
   };
 
-  const handleCopyQuestions = async () => {
-    const items = preScan.questions.map((q, i) => `${i + 1}. [${q.priority}] ${q.q}`).join("\n");
-    if (!items) return;
-    try {
-      await navigator.clipboard.writeText(items);
-      setCopiedQuestions(true);
-      setTimeout(() => setCopiedQuestions(false), 1800);
-      pushToast({ title: "Copied client clarification questions", variant: "success" });
-    } catch {
-      pushToast({ title: "Could not copy to clipboard", variant: "error" });
-    }
-  };
-
-  const badgeStyle = (type: FindingType) => {
-    if (type === "confirmed") return "bg-[#E6F7F1] text-[#003826]";
-    if (type === "unclear") return "bg-[#FFF5E5] text-[#462A00]";
-    return "bg-[#FFEDEC] text-[#680018]";
-  };
-
-  const typeLabel = (type: FindingType) => {
-    if (type === "confirmed") return "Confirmed";
-    if (type === "unclear") return "Unclear";
-    if (type === "missing") return "Missing";
-    return "Contradiction";
-  };
-
   return (
     <AppShell>
       <div className="flex flex-col gap-8">
@@ -458,51 +183,19 @@ export default function NewAnalysisPage() {
               Let&rsquo;s understand what needs to be built.
             </h1>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleLoadEcomExample}
-              className="px-3.5 py-2 rounded-lg bg-[#EAF0FF] text-[#172443] text-xs font-semibold hover:bg-[#315EF5] hover:text-white transition-colors"
-            >
-              Load E-Commerce Example
-            </button>
-            <button
-              type="button"
-              onClick={handleLoadChatExample}
-              className="px-3.5 py-2 rounded-lg bg-white dark:bg-[#172443] border border-[#C4C5D8] dark:border-[#3A4667] text-[#172443] dark:text-white text-xs font-semibold hover:bg-[#EAF0FF] transition-colors"
-            >
-              Load Messaging Example
-            </button>
-            <button
-              type="button"
-              onClick={handleLoadRelayExample}
-              className="px-3.5 py-2 rounded-lg bg-white dark:bg-[#172443] border border-[#C4C5D8] dark:border-[#3A4667] text-[#315EF5] text-xs font-semibold hover:bg-[#EAF0FF] transition-colors inline-flex items-center gap-1"
-            >
-              <Sparkles className="w-3.5 h-3.5" /> Load Example Request
-            </button>
-          </div>
+          <span className="font-mono text-xs text-[#555F72] dark:text-[#A1ABC2] bg-white dark:bg-[#172443] border border-[#E2E6F0] dark:border-[#3A4667] px-3 py-1.5 rounded-lg self-start lg:self-auto">
+            Evidence-Only Live AI Pipeline
+          </span>
         </header>
 
         {/* Error Notice */}
         {errorBanner && (
-          <div className="rounded-xl border border-[#E45D68] bg-[#FFEDEC] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-start gap-2.5">
-              <AlertCircle className="w-5 h-5 text-[#AA3240] shrink-0 mt-0.5" />
-              <div>
-                <p className="text-sm font-semibold text-[#AA3240]">Analysis Service Notice</p>
-                <p className="text-xs text-[#20283A]">{errorBanner}</p>
-              </div>
+          <div className="rounded-xl border border-[#E45D68] bg-[#FFEDEC] p-4 flex items-start gap-2.5">
+            <AlertCircle className="w-5 h-5 text-[#AA3240] shrink-0 mt-0.5" />
+            <div>
+              <p className="text-sm font-semibold text-[#AA3240]">Analysis Service Notice</p>
+              <p className="text-xs text-[#20283A]">{errorBanner}</p>
             </div>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={handleTryDemoFallback}
-              disabled={demoLoading}
-            >
-              <Zap className="w-3.5 h-3.5 text-[#315EF5]" />
-              {demoLoading ? "Loading..." : "Explore Curated Live Demo Instead"}
-            </Button>
           </div>
         )}
 
@@ -540,7 +233,7 @@ export default function NewAnalysisPage() {
                   required
                   value={projectName}
                   onChange={(e) => setProjectName(e.target.value)}
-                  placeholder="e.g., NovaPay Merchant Portal"
+                  placeholder="Enter your project name..."
                   className="w-full rounded-lg border border-[#C4C5D8] dark:border-[#3A4667] bg-white dark:bg-[#1D2A4A] px-3.5 py-2 text-sm text-[#20283A] dark:text-white focus:border-[#315EF5] focus:ring-2 focus:ring-[#315EF5]/30 focus:outline-none"
                 />
               </label>
@@ -584,7 +277,7 @@ export default function NewAnalysisPage() {
                 rows={7}
                 value={requestText}
                 onChange={(e) => setRequestText(e.target.value)}
-                placeholder="Paste client messages, emails, or meeting notes here..."
+                placeholder="Paste your client's actual message, email, or upload a Photo/PDF above..."
                 className="w-full rounded-lg border border-[#C4C5D8] dark:border-[#3A4667] bg-[#F1F4FA] dark:bg-[#1D2A4A] p-3.5 text-sm text-[#20283A] dark:text-white placeholder:text-[#798398] focus:border-[#315EF5] focus:bg-white dark:focus:bg-[#172443] focus:ring-2 focus:ring-[#315EF5]/30 focus:outline-none"
               />
             </div>
@@ -660,7 +353,7 @@ export default function NewAnalysisPage() {
             </div>
           </form>
 
-          {/* Multi-Agent Council Live Panel */}
+          {/* Multi-Agent Council Panel */}
           <aside className="lg:col-span-5 bg-white dark:bg-[#172443] border border-[#E2E6F0] dark:border-[#232F4F] rounded-2xl p-6 flex flex-col gap-4">
             <header className="flex items-center justify-between border-b border-[#E2E6F0] dark:border-[#232F4F] pb-3">
               <div className="flex items-center gap-2">
@@ -669,11 +362,8 @@ export default function NewAnalysisPage() {
                   Multi-Agent Council
                 </h2>
               </div>
-              <span
-                id="completeness-pill"
-                className="font-mono text-xs bg-[#EAF0FF] text-[#172443] dark:bg-[#23335A] dark:text-white px-2.5 py-1 rounded-full tabular-nums"
-              >
-                Pre-Scan: {preScan.score}%
+              <span className="font-mono text-xs bg-[#EAF0FF] text-[#172443] dark:bg-[#23335A] dark:text-white px-2.5 py-1 rounded-full">
+                {isAnalyzing ? "Running" : "Standby"}
               </span>
             </header>
 
@@ -695,159 +385,16 @@ export default function NewAnalysisPage() {
                           ? runningThis
                             ? "bg-[#EAF0FF] text-[#315EF5]"
                             : "bg-[#FFF5E5] text-[#462A00]"
-                          : "bg-[#E6F7F1] text-[#003826]"
+                          : "bg-white dark:bg-[#172443] border border-[#E2E6F0] dark:border-[#3A4667] text-[#555F72] dark:text-[#A1ABC2]"
                       }`}
                     >
-                      {isAnalyzing ? (runningThis ? "Running" : "Queued") : "Pre-Scanned"}
+                      {isAnalyzing ? (runningThis ? "Running" : "Queued") : "Ready"}
                     </span>
                   </li>
                 );
               })}
             </ul>
           </aside>
-        </section>
-
-        {/* X-Ray Engine Live Pre-Scan Findings */}
-        <section className="flex flex-col gap-4">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <h2 className="font-headline font-semibold text-2xl text-[#172443] dark:text-white">
-                X-Ray Engine Findings (Instant Pre-Scan)
-              </h2>
-              <p className="text-[13px] text-[#555F72] dark:text-[#A1ABC2]">
-                Confirmed facts are separated from unclear, missing, and contradictory statements. Click{" "}
-                <strong className="text-[#172443] dark:text-white">Analyze Requirements</strong> above for full
-                AI council analysis &amp; saved brief generation.
-              </p>
-            </div>
-            <div role="tablist" aria-label="X-Ray Finding Categories" className="flex flex-wrap items-center gap-1.5">
-              {(
-                [
-                  { id: "all", label: "All Findings" },
-                  { id: "confirmed", label: "Confirmed" },
-                  { id: "unclear", label: "Unclear" },
-                  { id: "missing", label: "Missing" },
-                  { id: "contradiction", label: "Contradictions" },
-                ] as const
-              ).map((tab) => {
-                const selected = activeFilter === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={selected}
-                    onClick={() => setActiveFilter(tab.id)}
-                    className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                      selected
-                        ? "bg-[#315EF5] text-white"
-                        : "bg-white dark:bg-[#172443] border border-[#E2E6F0] dark:border-[#3A4667] text-[#555F72] dark:text-[#A1ABC2] hover:text-[#172443]"
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div id="xray-findings-grid" className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {filteredFindings.length === 0 ? (
-              <div className="md:col-span-2 bg-white dark:bg-[#172443] border border-[#E2E6F0] dark:border-[#232F4F] rounded-2xl p-8 text-center text-sm text-[#555F72] dark:text-[#A1ABC2]">
-                No findings in this category.
-              </div>
-            ) : (
-              filteredFindings.map((f, idx) => (
-                <article
-                  key={`${f.type}-${f.title}-${idx}`}
-                  className="bg-white dark:bg-[#172443] border border-[#E2E6F0] dark:border-[#232F4F] rounded-2xl p-6 flex flex-col gap-2.5"
-                >
-                  <header className="flex items-start justify-between gap-3">
-                    <div>
-                      <h3 className="font-semibold text-base text-[#172443] dark:text-white">{f.title}</h3>
-                      <span className="font-mono text-xs text-[#555F72] dark:text-[#A1ABC2]">
-                        {f.category} &bull; Conf: {f.confidence}
-                      </span>
-                    </div>
-                    <span
-                      className={`text-xs font-semibold px-2.5 py-1 rounded-full shrink-0 ${badgeStyle(
-                        f.type
-                      )}`}
-                    >
-                      {typeLabel(f.type)}
-                    </span>
-                  </header>
-                  <p className="text-sm text-[#20283A] dark:text-[#EAF0FF]">{f.desc}</p>
-                  <div className="bg-[#F1F4FA] dark:bg-[#1D2A4A] border border-[#E2E6F0] dark:border-[#3A4667] rounded-lg p-2.5">
-                    <span className="font-mono text-xs text-[#555F72] dark:text-[#A1ABC2]">
-                      Evidence: {f.evidence}
-                    </span>
-                  </div>
-                  <p className="text-[13px] text-[#315EF5] dark:text-[#58C8E8]">Next: {f.clarification}</p>
-                </article>
-              ))
-            )}
-          </div>
-        </section>
-
-        {/* Auto-Generated Prioritized Clarification Questions */}
-        <section
-          id="clarification"
-          className="bg-white dark:bg-[#172443] border border-[#E2E6F0] dark:border-[#232F4F] rounded-2xl p-6 flex flex-col gap-4"
-        >
-          <header className="flex flex-wrap items-center justify-between gap-4 border-b border-[#E2E6F0] dark:border-[#232F4F] pb-4">
-            <div>
-              <h2 className="font-headline font-semibold text-lg text-[#172443] dark:text-white">
-                Generated Clarification Questions
-              </h2>
-              <p className="text-[13px] text-[#555F72] dark:text-[#A1ABC2]">
-                Prioritized questions derived directly from Unclear, Missing, and Contradiction findings.
-              </p>
-            </div>
-            <button
-              id="copy-questions-btn"
-              type="button"
-              onClick={handleCopyQuestions}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#EAF0FF] text-[#172443] text-xs font-semibold hover:bg-[#315EF5] hover:text-white transition-colors"
-            >
-              <Copy className="w-3.5 h-3.5" />
-              <span>{copiedQuestions ? "Copied!" : "Copy Client Questions"}</span>
-            </button>
-          </header>
-
-          {preScan.questions.length === 0 ? (
-            <p className="text-sm text-[#555F72] dark:text-[#A1ABC2] py-4">
-              Paste a requirement above to preview clarification questions.
-            </p>
-          ) : (
-            <ul id="clarification-list" className="flex flex-col divide-y divide-[#E2E6F0] dark:divide-[#232F4F]">
-              {preScan.questions.map((item, i) => (
-                <li
-                  key={`${item.related}-${i}`}
-                  className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
-                >
-                  <div className="flex flex-col gap-1">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className={`text-xs font-semibold px-2.5 py-0.5 rounded-full ${
-                          item.priority === "Critical"
-                            ? "bg-[#FFEDEC] text-[#680018]"
-                            : "bg-[#FFF5E5] text-[#462A00]"
-                        }`}
-                      >
-                        {item.priority}
-                      </span>
-                      <span className="font-mono text-xs text-[#555F72] dark:text-[#A1ABC2]">
-                        Q{i + 1} &bull; {item.related}
-                      </span>
-                    </div>
-                    <p className="text-sm font-semibold text-[#172443] dark:text-white">{item.q}</p>
-                    <p className="text-[13px] text-[#555F72] dark:text-[#A1ABC2]">{item.why}</p>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
         </section>
       </div>
     </AppShell>

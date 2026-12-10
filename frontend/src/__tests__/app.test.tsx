@@ -139,20 +139,24 @@ describe("BriefReady X Frontend Flows", () => {
     vi.clearAllMocks();
   });
 
-  it("renders landing page and launches Live Demo", async () => {
+  it("renders landing page with Workspace and Analyze links", async () => {
     renderWithQuery(<LandingPage />);
     expect(screen.getAllByText(/Clarity Before Complexity/i).length).toBeGreaterThan(0);
-    const demoBtns = screen.getAllByRole("button", { name: /Try Live Demo/i });
-    fireEvent.click(demoBtns[0]);
-    await waitFor(() => {
-      expect(api.loadDemoProject).toHaveBeenCalled();
-      expect(pushMock).toHaveBeenCalledWith("/projects/demo-123");
-    });
+    expect(screen.getByRole("link", { name: /Open Workspace/i })).toHaveAttribute("href", "/dashboard");
+    expect(screen.getAllByRole("link", { name: /Analyze a Requirement/i })[0]).toHaveAttribute(
+      "href",
+      "/analyze"
+    );
   });
 
-  it("submits New Analysis form with example request", async () => {
+  it("submits New Analysis form with user-entered client request", async () => {
     renderWithQuery(<NewAnalysisPage />);
-    fireEvent.click(screen.getByRole("button", { name: /Load Example Request/i }));
+    fireEvent.change(screen.getByPlaceholderText(/Enter your project name/i), {
+      target: { value: "Client Portal Build" },
+    });
+    fireEvent.change(screen.getByPlaceholderText(/Paste your client's actual message/i), {
+      target: { value: "Need a customer portal with SSO login, Stripe billing, and dashboard." },
+    });
     fireEvent.click(screen.getByRole("button", { name: /Analyze Requirements/i }));
     await waitFor(() => {
       expect(api.analyzeProject).toHaveBeenCalled();
