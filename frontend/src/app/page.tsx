@@ -273,19 +273,6 @@ export default function LandingPage() {
             <div className="lg:col-span-6 relative">
               <div className="relative w-full min-h-[460px] rounded-xl bg-light-surface-low border border-border-subtle overflow-hidden">
                 <HeroDocument3D />
-                <div className="absolute bottom-4 left-4 right-4 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
-                  <div className="inline-flex items-center gap-2 px-4 py-1 rounded-full bg-light-surface-lowest border border-border-subtle">
-                    <span className="w-2 h-2 rounded-full bg-accent-cyan" />
-                    <span className="font-label text-[12px] font-semibold text-deep-navy">Live X-Ray Scan</span>
-                    <span className="w-2 h-2 rounded-full bg-danger" />
-                    <span className="font-label text-[12px] font-semibold text-deep-navy">
-                      Flags Vague Words (ASAP ?)
-                    </span>
-                  </div>
-                  <span className="font-mono text-[12px] text-muted-text bg-light-surface-lowest px-2 py-1 rounded border border-border-subtle">
-                    Move cursor to inspect 3D brief
-                  </span>
-                </div>
               </div>
             </div>
           </div>
