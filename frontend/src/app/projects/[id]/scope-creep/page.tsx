@@ -53,14 +53,14 @@ export default function ScopeCreepRadarPage({ params }: { params: { id: string }
       axis: "Integrations",
       score: Math.min(
         100,
-        Math.max(...risks.filter((r) => r.category === "integration").map((r) => sevScore(r.severity)), 25)
+        Math.max(...risks.filter((r) => ["integration", "infrastructure"].includes(r.category)).map((r) => sevScore(r.severity)), 25)
       ),
     },
     {
-      axis: "Scope Expansion",
+      axis: "Scope & Budget",
       score: Math.min(
         100,
-        Math.max(...risks.filter((r) => r.category === "scope_expansion").map((r) => sevScore(r.severity)), 30)
+        Math.max(...risks.filter((r) => ["scope_expansion", "budget_feasibility", "security"].includes(r.category)).map((r) => sevScore(r.severity)), 30)
       ),
     },
     {

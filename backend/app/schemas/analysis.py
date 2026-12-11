@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -119,6 +119,27 @@ class RequirementsBucket(BaseModel):
     contradictory: List[RequirementItem] = Field(default_factory=list)
 
 
+def _coerce_enum_token(val: Any, valid: Iterable[str], aliases: Dict[str, str], default: str) -> str:
+    if not isinstance(val, str):
+        return val
+    # Split pipe/slash/comma composite values like "Frontend | Backend" or "Integrations / AI"
+    raw = val.strip()
+    parts = [p.strip() for p in raw.replace("/", "|").replace(",", "|").split("|") if p.strip()]
+    valid_map = {v.lower(): v for v in valid}
+    for part in [raw, *parts]:
+        low = part.lower()
+        if low in valid_map:
+            return valid_map[low]
+        if low in aliases:
+            return aliases[low]
+    for word in raw.lower().replace("|", " ").replace("/", " ").split():
+        if word in valid_map:
+            return valid_map[word]
+        if word in aliases:
+            return aliases[word]
+    return default
+
+
 class DeliverableItem(BaseModel):
     id: Optional[str] = None
     title: str = Field(..., min_length=2, max_length=200)
@@ -128,6 +149,44 @@ class DeliverableItem(BaseModel):
     priority: PriorityLevel = PriorityLevel.MEDIUM
     completed: bool = False
     related_requirement_code: Optional[str] = None
+
+    @field_validator("category", mode="before")
+    @classmethod
+    def coerce_category(cls, v: Any) -> Any:
+        return _coerce_enum_token(
+            v,
+            [c.value for c in DeliverableCategory],
+            {
+                "ui": "Frontend",
+                "ux": "Frontend",
+                "api": "Backend",
+                "infra": "Deployment",
+                "infrastructure": "Deployment",
+                "devops": "Deployment",
+                "ai": "Integrations",
+                "qa": "Testing",
+                "test": "Testing",
+                "auth": "Security",
+                "compliance": "Security",
+                "design": "Documentation",
+            },
+            "Backend",
+        )
+
+    @field_validator("source_origin", mode="before")
+    @classmethod
+    def coerce_origin(cls, v: Any) -> Any:
+        return _coerce_enum_token(
+            v,
+            [o.value for o in DeliverableOrigin],
+            {"explicit": "explicitly_requested", "suggested": "ai_suggested"},
+            "ai_suggested",
+        )
+
+    @field_validator("priority", mode="before")
+    @classmethod
+    def coerce_priority(cls, v: Any) -> Any:
+        return _coerce_enum_token(v, [p.value for p in PriorityLevel], {}, "medium")
 
 
 class ClientQuestionItem(BaseModel):
@@ -139,6 +198,11 @@ class ClientQuestionItem(BaseModel):
     expected_response_type: str = "decision"
     status: str = "pending"
     client_answer: str = ""
+
+    @field_validator("priority", mode="before")
+    @classmethod
+    def coerce_priority(cls, v: Any) -> Any:
+        return _coerce_enum_token(v, [p.value for p in PriorityLevel], {}, "high")
 
 
 class RiskItem(BaseModel):
@@ -153,6 +217,11 @@ class RiskItem(BaseModel):
     is_source_supported: bool = False
     status: str = "open"
 
+    @field_validator("severity", mode="before")
+    @classmethod
+    def coerce_severity(cls, v: Any) -> Any:
+        return _coerce_enum_token(v, [s.value for s in RiskSeverity], {}, "medium")
+
 
 class DependencyItem(BaseModel):
     id: Optional[str] = None
@@ -162,6 +231,26 @@ class DependencyItem(BaseModel):
     origin: DependencyOrigin = DependencyOrigin.AI_INFERRED
     explanation: str = ""
     is_blocker: bool = False
+
+    @field_validator("dependency_type", mode="before")
+    @classmethod
+    def coerce_dep_type(cls, v: Any) -> Any:
+        return _coerce_enum_token(
+            v,
+            [d.value for d in DependencyType],
+            {"security": "technical", "infrastructure": "technical", "business": "functional"},
+            "technical",
+        )
+
+    @field_validator("origin", mode="before")
+    @classmethod
+    def coerce_dep_origin(cls, v: Any) -> Any:
+        return _coerce_enum_token(
+            v,
+            [o.value for o in DependencyOrigin],
+            {"explicitly_requested": "explicit", "ai_suggested": "ai_inferred"},
+            "ai_inferred",
+        )
 
 
 class CompletenessCategoryScore(BaseModel):

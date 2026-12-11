@@ -30,7 +30,19 @@ get_settings.cache_clear()
 from app.core.security import sanitize_text_input, wrap_untrusted_document
 from app.main import app
 from app.schemas.analysis import PriorityLevel, RequirementClassification
-from app.services.analysis_pipeline import _Stage2ClassifiedReq, find_quote_offsets, validate_evidence_stage3
+from app.services.analysis_pipeline import (
+    _Stage2ClassifiedReq,
+    _Stage5to7Output,
+    audit_stage2_classifications,
+    augment_scopeshield_and_dependencies,
+    build_agent_council_report,
+    build_brief_sections,
+    compute_completeness_report,
+    ensure_missing_dimension_coverage,
+    find_quote_offsets,
+    normalize_generated_text,
+    validate_evidence_stage3,
+)
 from app.services.gemini_client import GeminiUnavailableError
 
 
@@ -806,5 +818,200 @@ def test_signup_verification_login_and_password_reset(client: TestClient):
         json={"email": "alex@briefready.test", "password": "NewPassword456"},
     )
     assert relogin.status_code == 200
+
+
+def test_intelligence_audits_ambiguity_scopeshield_and_calibrated_scoring():
+    from app.schemas.analysis import (
+        DeliverableCategory,
+        DeliverableItem,
+        DeliverableOrigin,
+        RequirementsBucket,
+    )
+
+    sample_request = (
+        "Build UrbanVibe clothing e-commerce site with international customers priced in INR. "
+        "Support 50,000 daily users and never go down. Include real-time order tracking and modern Zara-like design. "
+        "Launch within 15 days with a budget of ₹40k. We are not sure whether we need a separate mobile application."
+    )
+    stage2_items = [
+        _Stage2ClassifiedReq(
+            id="REQ-001",
+            title="International customers, INR pricing",
+            description="Support international customers while keeping all product prices in INR.",
+            requirement_type="business_rule",
+            classification=RequirementClassification.CONTRADICTORY,
+            exact_quotes=["international customers priced in INR"],
+            conflict_pair_quote="international customers priced in INR",
+            reasoning="Wrongly flagged as contradiction by base pass.",
+            priority=PriorityLevel.HIGH,
+            confidence=0.9,
+        ),
+        _Stage2ClassifiedReq(
+            id="REQ-002",
+            title="Daily Traffic Scale",
+            description="Handle 50,000 daily users during sales.",
+            requirement_type="non_functional",
+            classification=RequirementClassification.CONFIRMED,
+            exact_quotes=["50,000 daily users"],
+            reasoning="Stated in request.",
+            priority=PriorityLevel.CRITICAL,
+            confidence=0.95,
+        ),
+        _Stage2ClassifiedReq(
+            id="REQ-003",
+            title="Real-time order tracking",
+            description="Real-time order tracking for buyers.",
+            requirement_type="functional",
+            classification=RequirementClassification.CONFIRMED,
+            exact_quotes=["real-time order tracking"],
+            reasoning="Mentioned.",
+            priority=PriorityLevel.HIGH,
+            confidence=0.9,
+        ),
+        _Stage2ClassifiedReq(
+            id="REQ-004",
+            title="High availability",
+            description="The site must never go down.",
+            requirement_type="non_functional",
+            classification=RequirementClassification.CONFIRMED,
+            exact_quotes=["never go down"],
+            reasoning="Mentioned.",
+            priority=PriorityLevel.CRITICAL,
+            confidence=0.9,
+        ),
+        _Stage2ClassifiedReq(
+            id="REQ-005",
+            title="Modern Zara-like design",
+            description="Modern Zara-like design.",
+            requirement_type="ux",
+            classification=RequirementClassification.CONFIRMED,
+            exact_quotes=["modern Zara-like design"],
+            reasoning="Mentioned.",
+            priority=PriorityLevel.HIGH,
+            confidence=0.9,
+        ),
+    ]
+
+    validated = validate_evidence_stage3(stage2_items, sample_request)
+    audited = audit_stage2_classifications(validated, sample_request)
+    enriched = ensure_missing_dimension_coverage(audited, sample_request)
+
+    bucket = RequirementsBucket(
+        confirmed=[r for r in enriched if r.classification == RequirementClassification.CONFIRMED],
+        unclear=[r for r in enriched if r.classification == RequirementClassification.UNCLEAR],
+        missing=[r for r in enriched if r.classification == RequirementClassification.MISSING],
+        contradictory=[r for r in enriched if r.classification == RequirementClassification.CONTRADICTORY],
+    )
+
+    # Ambiguous items must be reclassified to unclear, not confirmed or contradictory
+    assert len(bucket.unclear) == 5
+    assert len(bucket.contradictory) == 0
+    # Missing decisions must span multi-domain categories (not just 1 item)
+    assert len(bucket.missing) >= 5
+    missing_types = {r.requirement_type for r in bucket.missing}
+    assert any(t in missing_types for t in ("integrations", "security", "performance", "infrastructure", "technical"))
+
+    stage5 = _Stage5to7Output(
+        deliverables=[
+            DeliverableItem(
+                title="Load Testing",
+                description="Sustain 50,000 concurrent users under peak load.",
+                category=DeliverableCategory.TESTING,
+                source_origin=DeliverableOrigin.AI_SUGGESTED,
+                priority=PriorityLevel.HIGH,
+            )
+        ],
+        risks=[],
+        dependencies=[],
+        client_questions=[],
+    )
+    augmented = augment_scopeshield_and_dependencies(bucket, sample_request, "", stage5)
+
+    # Hallucinated concurrent users must be rewritten to daily users (peak concurrency TBD)
+    assert "concurrent users" not in augmented.deliverables[0].description.lower()
+    assert "daily users (peak concurrency tbd)" in augmented.deliverables[0].description.lower()
+    # ScopeShield must trigger timeline & budget feasibility risks even if LLM returned []
+    risk_cats = {rk.category for rk in augmented.risks}
+    assert "timeline" in risk_cats
+    assert "budget_feasibility" in risk_cats
+    assert len(augmented.dependencies) >= 1
+    assert len(augmented.client_questions) >= 3
+
+    # Completeness score must reflect low readiness (~<55) instead of inflated 84
+    comp = compute_completeness_report(
+        bucket, augmented.deliverables, augmented.client_questions, augmented.risks, augmented.dependencies
+    )
+    assert comp.score <= 52
+
+    # Agent 6 verification percentage must never exceed 100%
+    council = build_agent_council_report(
+        bucket, augmented.deliverables, augmented.dependencies, augmented.risks, augmented.client_questions, comp, {}
+    )
+    assert "106%" not in council[-1].summary
+    assert "100%" in council[-1].summary
+
+    # Formatting normalizer fixes non-breaking hyphens and shorthand currency
+    assert normalize_generated_text("e\u2011commerce budget is ₹40k") == "e-commerce budget is ₹40,000"
+
+    # Brief sections produce requirement-specific acceptance criteria
+    sections = build_brief_sections(
+        "UrbanVibe Test",
+        "Summary with ₹40k",
+        sample_request,
+        bucket,
+        augmented.deliverables,
+        augmented.dependencies,
+        augmented.risks,
+        augmented.client_questions,
+    )
+    acc = next(s for s in sections if s.id == "sec-acceptance")
+    assert "verified against client-confirmed behavior and automated checks" not in acc.content.lower()
+    assert "Pending client confirmation" in acc.content
+
+    # Test contradiction promotion + ScopeShield contradiction risk handling
+    conflict_text = (
+        "Only administrators may access financial and analytics reports. "
+        "Every registered customer should be able to download full analytics reports from their home screen. "
+        "All customer data must remain strictly on-premise in our local datacenter. "
+        "Also store backups in AWS S3 and summarize dashboards using OpenAI cloud APIs."
+    )
+    conflict_items = validate_evidence_stage3(
+        [
+            _Stage2ClassifiedReq(
+                id="REQ-001",
+                title="Admin Reports",
+                description="Only admins access reports.",
+                requirement_type="security",
+                classification=RequirementClassification.CONFIRMED,
+                exact_quotes=["Only administrators may access financial and analytics reports."],
+                reasoning="Clear rule.",
+                priority=PriorityLevel.HIGH,
+                related_requirement_codes=["REQ-002"],
+            ),
+            _Stage2ClassifiedReq(
+                id="REQ-002",
+                title="Customer Reports",
+                description="Customers download reports.",
+                requirement_type="functional",
+                classification=RequirementClassification.CONFIRMED,
+                exact_quotes=["Every registered customer should be able to download full analytics reports from their home screen."],
+                reasoning="Note: creates a logical conflict with REQ-001.",
+                priority=PriorityLevel.HIGH,
+                related_requirement_codes=["REQ-001"],
+            ),
+        ],
+        conflict_text,
+    )
+    audited_conflicts = audit_stage2_classifications(conflict_items, conflict_text)
+    conflict_bucket = RequirementsBucket(
+        confirmed=[r for r in audited_conflicts if r.classification == RequirementClassification.CONFIRMED],
+        unclear=[r for r in audited_conflicts if r.classification == RequirementClassification.UNCLEAR],
+        missing=[],
+        contradictory=[r for r in audited_conflicts if r.classification == RequirementClassification.CONTRADICTORY],
+    )
+    assert len(conflict_bucket.contradictory) >= 1
+    conflict_stage5 = augment_scopeshield_and_dependencies(conflict_bucket, conflict_text, "", _Stage5to7Output())
+    assert any(rk.severity == "critical" and rk.related_requirement_code for rk in conflict_stage5.risks)
+
 
 

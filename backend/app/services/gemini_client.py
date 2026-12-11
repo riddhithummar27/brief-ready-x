@@ -5,8 +5,17 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 from typing import Any, Dict, Iterable, List, Optional
+
+try:
+    import certifi
+    _CA_BUNDLE: Any = certifi.where()
+    os.environ["SSL_CERT_FILE"] = _CA_BUNDLE
+    os.environ["REQUESTS_CA_BUNDLE"] = _CA_BUNDLE
+except Exception:
+    _CA_BUNDLE = True
 
 import httpx
 from google import genai
@@ -19,7 +28,6 @@ logger = logging.getLogger("briefready.llm")
 FALLBACK_GROQ_MODELS = (
     "openai/gpt-oss-120b",
     "openai/gpt-oss-20b",
-    "qwen/qwen3.8-27b",
 )
 
 FALLBACK_GEMINI_MODELS = (
@@ -78,7 +86,7 @@ def _is_model_fallback_error(exc: Exception) -> bool:
     msg = str(exc).upper()
     return any(
         code in msg
-        for code in ("503", "UNAVAILABLE", "404", "NOT_FOUND", "429", "RESOURCE_EXHAUSTED", "502", "500")
+        for code in ("503", "UNAVAILABLE", "404", "NOT_FOUND", "429", "413", "RESOURCE_EXHAUSTED", "502", "500")
     )
 
 
@@ -104,7 +112,7 @@ async def _call_groq_chat(
         "temperature": temperature,
         "response_format": {"type": "json_object"},
     }
-    async with httpx.AsyncClient(trust_env=False, timeout=45.0) as client:
+    async with httpx.AsyncClient(trust_env=False, timeout=45.0, verify=_CA_BUNDLE) as client:
         resp = await client.post(url, headers=headers, json=body)
         if resp.status_code >= 400:
             raise RuntimeError(f"Groq HTTP {resp.status_code}: {resp.text[:400]}")
@@ -150,6 +158,16 @@ async def _generate_with_groq(
                     exc,
                 )
                 if _is_model_fallback_error(exc):
+                    msg = str(exc)
+                    # If primary hits transient TPM rate-limit with short reset (<15s), wait once and retry same model
+                    if attempt == 0 and "429" in msg and "OTPM" not in msg and "too large" not in msg.lower():
+                        m_wait = re.search(r"try again in\s+(\d+(?:\.\d+)?)(ms|s)", msg, re.IGNORECASE)
+                        if m_wait:
+                            val = float(m_wait.group(1))
+                            wait_sec = val / 1000.0 if m_wait.group(2).lower() == "ms" else val
+                            if wait_sec <= 16.0:
+                                await asyncio.sleep(min(wait_sec + 0.5, 16.5))
+                                continue
                     break
 
     raise RuntimeError(f"Groq failed to produce valid structured JSON after retries: {last_error}")
@@ -201,6 +219,16 @@ async def _generate_with_gemini(
                     exc,
                 )
                 if _is_model_fallback_error(exc):
+                    msg = str(exc)
+                    # If primary hits transient TPM rate-limit with short reset (<15s), wait once and retry same model
+                    if attempt == 0 and "429" in msg and "OTPM" not in msg and "too large" not in msg.lower():
+                        m_wait = re.search(r"try again in\s+(\d+(?:\.\d+)?)(ms|s)", msg, re.IGNORECASE)
+                        if m_wait:
+                            val = float(m_wait.group(1))
+                            wait_sec = val / 1000.0 if m_wait.group(2).lower() == "ms" else val
+                            if wait_sec <= 16.0:
+                                await asyncio.sleep(min(wait_sec + 0.5, 16.5))
+                                continue
                     break
 
     raise RuntimeError(f"Gemini failed to produce valid structured JSON after retries: {last_error}")

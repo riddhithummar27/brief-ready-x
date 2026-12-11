@@ -362,7 +362,7 @@ def build_demo_analysis() -> StructuredAnalysisOutput:
         ),
     ]
 
-    completeness = compute_completeness_report(bucket, deliverables, questions, risks)
+    completeness = compute_completeness_report(bucket, deliverables, questions, risks, dependencies)
     brief_sections = build_brief_sections(
         project_name=DEMO_PROJECT_NAME,
         project_summary=DEMO_PROJECT_SUMMARY,

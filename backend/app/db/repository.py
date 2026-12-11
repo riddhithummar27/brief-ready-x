@@ -888,7 +888,7 @@ class BriefRepository:
         if isinstance(bd, dict) and bd.get("categories"):
             comp = CompletenessReport(**bd)
         else:
-            comp = compute_completeness_report(bucket, deliv_items, q_items, r_items)
+            comp = compute_completeness_report(bucket, deliv_items, q_items, r_items, d_items)
         return [m.model_dump() for m in build_agent_council_report(bucket, deliv_items, d_items, r_items, q_items, comp, timings)]
 
     def update_project(self, project_id: str, actor: dict, updates: Dict[str, Any]) -> Dict[str, Any]:
@@ -1083,8 +1083,9 @@ class BriefRepository:
         delivs = [DeliverableItem(**{k: d[k] for k in ("id", "title", "description", "category", "source_origin", "priority", "completed", "related_requirement_code") if k in d}) for d in detail["deliverables"]]
         qs = [ClientQuestionItem(**{k: q[k] for k in ("id", "question_text", "reason", "related_requirement_code", "priority", "expected_response_type", "status", "client_answer") if k in q}) for q in detail["client_questions"]]
         rks = [RiskItem(**{k: rk[k] for k in ("id", "name", "category", "severity", "reason", "potential_impact", "recommended_action", "related_requirement_code", "is_source_supported", "status") if k in rk}) for rk in detail["risks"]]
+        deps = [DependencyItem(**{k: dp[k] for k in ("id", "source_node", "target_node", "dependency_type", "origin", "explanation", "is_blocker") if k in dp}) for dp in detail.get("dependencies", [])]
 
-        report = compute_completeness_report(bucket, delivs, qs, rks)
+        report = compute_completeness_report(bucket, delivs, qs, rks, deps)
         now = _utc_now()
         if self.use_supabase:
             self._supabase.table("projects").update(

@@ -17,6 +17,29 @@ from reportlab.lib.units import inch
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 
+def _pdf_safe(text: str) -> str:
+    """Normalize characters outside ReportLab's WinAnsi Helvetica encoding so PDFs never show glyph boxes."""
+    if not text:
+        return ""
+    return (
+        text.replace("\u2010", "-")
+        .replace("\u2011", "-")
+        .replace("\u2012", "-")
+        .replace("\u2013", "-")
+        .replace("\u2014", "--")
+        .replace("\u2212", "-")
+        .replace("\u00a0", " ")
+        .replace("\u20b9", "INR ")
+        .replace("\u20ac", "EUR ")
+        .replace("\u2192", "->")
+        .replace("\u2022", "*")
+        .replace("\u2018", "'")
+        .replace("\u2019", "'")
+        .replace("\u201c", '"')
+        .replace("\u201d", '"')
+    )
+
+
 def _strip_html(raw_html: str) -> str:
     if not raw_html:
         return ""
@@ -24,6 +47,7 @@ def _strip_html(raw_html: str) -> str:
     text = re.sub(r"</?(p|div|ul|ol|h[1-6]|br)[^>]*>", "\n", text)
     text = re.sub(r"<[^>]+>", "", text)
     text = html.unescape(text)
+    text = text.replace("\u2011", "-").replace("\u2010", "-").replace("\u00a0", " ")
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
 
@@ -210,25 +234,25 @@ def build_pdf_bytes(detail: Dict[str, Any], include_original_request: bool = Tru
     )
 
     story: List[Any] = [
-        Paragraph(html.escape(proj["name"]), h1),
+        Paragraph(html.escape(_pdf_safe(proj["name"])), h1),
         Paragraph(
-            f"BriefReady X Specification &bull; Category: {html.escape(proj['category'])} &bull; "
+            f"BriefReady X Specification &bull; Category: {html.escape(_pdf_safe(proj['category']))} &bull; "
             f"Completeness Score: {proj['completeness_score']}/100",
             meta_style,
         ),
         Paragraph("Executive Summary", h2),
-        Paragraph(html.escape(proj.get("summary") or "No summary provided."), body),
+        Paragraph(html.escape(_pdf_safe(proj.get("summary") or "No summary provided.")), body),
         Spacer(1, 6),
     ]
 
     if include_original_request and orig.get("raw_text"):
         story.append(Paragraph("Original Client Request", h2))
-        story.append(Paragraph(html.escape(orig["raw_text"]).replace("\n", "<br/>"), body))
+        story.append(Paragraph(html.escape(_pdf_safe(orig["raw_text"])).replace("\n", "<br/>"), body))
         story.append(Spacer(1, 6))
 
     for sec in sorted(proj.get("brief_sections") or [], key=lambda s: s.get("order", 0)):
-        story.append(Paragraph(html.escape(sec["title"]), h2))
-        clean_sec = _strip_html(sec.get("content", "")) or "—"
+        story.append(Paragraph(html.escape(_pdf_safe(sec["title"])), h2))
+        clean_sec = _pdf_safe(_strip_html(sec.get("content", ""))) or "-"
         story.append(Paragraph(html.escape(clean_sec).replace("\n", "<br/>"), body))
 
     if reqs:
@@ -237,10 +261,10 @@ def build_pdf_bytes(detail: Dict[str, Any], include_original_request: bool = Tru
         for r in reqs:
             table_data.append(
                 [
-                    Paragraph(html.escape(r["code"]), body),
-                    Paragraph(html.escape(r["title"]), body),
-                    Paragraph(html.escape(r["classification"].upper()), body),
-                    Paragraph(html.escape(r["priority"].upper()), body),
+                    Paragraph(html.escape(_pdf_safe(r["code"])), body),
+                    Paragraph(html.escape(_pdf_safe(r["title"])), body),
+                    Paragraph(html.escape(_pdf_safe(r["classification"].upper())), body),
+                    Paragraph(html.escape(_pdf_safe(r["priority"].upper())), body),
                 ]
             )
         tbl = Table(table_data, colWidths=[0.9 * inch, 3.5 * inch, 1.4 * inch, 1.0 * inch])
@@ -440,9 +464,9 @@ def build_clarification_pdf_bytes(detail: Dict[str, Any], share_url: Optional[st
             prio = (q.get("priority") or "medium").upper()
             status_lbl = (q.get("status") or "pending").upper()
             rel = f" &bull; Related: {html.escape(q['related_requirement_code'])}" if q.get("related_requirement_code") else ""
-            reason = html.escape(q.get("reason") or "Required to confirm implementation scope.")
-            q_text = html.escape(q.get("question_text") or "")
-            ans = (q.get("client_answer") or "").strip()
+            reason = html.escape(_pdf_safe(q.get("reason") or "Required to confirm implementation scope."))
+            q_text = html.escape(_pdf_safe(q.get("question_text") or ""))
+            ans = _pdf_safe((q.get("client_answer") or "").strip())
 
             header_line = f"<b>Q{idx}. [{prio}]</b>{rel} &bull; Status: {status_lbl}"
             ans_html = (
@@ -498,12 +522,12 @@ def build_specialized_report_pdf(
     story: List[Any] = []
     for line in md_text.splitlines():
         if line.startswith("# "):
-            story.append(Paragraph(html.escape(line[2:]), h1))
+            story.append(Paragraph(html.escape(_pdf_safe(line[2:])), h1))
         elif line.startswith("## "):
             story.append(Spacer(1, 6))
-            story.append(Paragraph(f"<b>{html.escape(line[3:])}</b>", body))
+            story.append(Paragraph(f"<b>{html.escape(_pdf_safe(line[3:]))}</b>", body))
         elif line.strip():
-            clean = line.replace("**", "").replace("`", "")
+            clean = _pdf_safe(line.replace("**", "").replace("`", ""))
             story.append(Paragraph(html.escape(clean), body))
         else:
             story.append(Spacer(1, 4))
