@@ -27,7 +27,6 @@ logger = logging.getLogger("briefready.llm")
 
 FALLBACK_GROQ_MODELS = (
     "openai/gpt-oss-120b",
-    "llama-3.3-70b-versatile",
     "openai/gpt-oss-20b",
 )
 

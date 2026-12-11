@@ -410,18 +410,27 @@ def audit_stage2_classifications(
         quote_text = " ".join(ev.quote for ev in item.evidence if ev.quote and ev.quote != "[Absent from original request]")
         combined = f"{quote_text} {item.title} {item.description}".strip()
 
-        # 1. Ambiguity vs Contradiction check: international + single-currency is an ambiguity unless explicit dual display conflict
+        # 1. Ambiguity vs Contradiction check: international + single-currency or budget/timeline feasibility vs scope are NOT direct contradictions
         if item.classification == RequirementClassification.CONTRADICTORY:
             c_text = f"{combined} {item.conflict_pair_quote or ''}"
             if _INTL_RE.search(c_text) and _SINGLE_CURRENCY_RE.search(c_text) and not _FX_SPEC_RE.search(c_text):
                 item.classification = RequirementClassification.UNCLEAR
                 item.reasoning = (
                     "Supporting international buyers while displaying prices solely in one currency creates checkout, "
-                    "payment-rail (e.g., UPI/COD domestic limits), FX conversion, and customs clarity ambiguities—not a direct contradiction."
+                    "payment-rail limits, FX conversion, and cross-border tax clarity ambiguities—not a direct contradiction."
                 )
                 item.clarification = item.clarification or (
-                    "Clarify which countries are supported, whether checkout converts currencies or charges in INR only, "
-                    "and which payment methods apply to international orders."
+                    "Clarify which countries are supported, whether checkout converts currencies or charges in domestic currency only, "
+                    "and which payment methods apply to international transactions."
+                )
+            elif re.search(r"\b(timeline|budget|deadline|cost)\b.*\b(vs\.?|versus|scope|complex|features?|capabilities)\b", f"{item.title} {item.description}", re.I):
+                item.classification = RequirementClassification.UNCLEAR
+                item.reasoning = (
+                    "An aggressive timeline or constrained budget relative to requested scope is a ScopeShield delivery feasibility risk "
+                    "and prioritization decision rather than two mutually exclusive behavioral rules."
+                )
+                item.clarification = item.clarification or (
+                    "Confirm MVP Phase 1 scope reductions or revised timeline/budget allocations."
                 )
 
         # 2. Prevent over-confirmation on ambiguous / unquantified requirements
@@ -1030,7 +1039,9 @@ def ensure_missing_dimension_coverage(
             "Domestic and cross-border commerce cannot compute legal checkout totals or process refunds without tax and payout rules.",
             "Specify GST/tax rules, international duties handling, invoice format, and refund payout workflow.",
         )
-    elif (is_healthcare or re.search(r"\b(refund|cancel)\b", low)) and not re.search(r"\b(refund\s+window|cancellation\s+policy|refund\s+eligibility|cancellation\s+cutoff)\b", existing_blob):
+    elif (is_healthcare or re.search(r"\b(refund|cancel)\b", low)) and not re.search(
+        r"\b(refund\s+(?:window|policy|terms|eligibility|rules|payout)|cancellation\s+(?:window|policy|terms|cutoff))\b", existing_blob
+    ):
         _add_missing(
             "Cancellation Window, No-Show & Refund Policy",
             "Consultation cancellation cutoffs, rescheduling limits, doctor no-show compensation, and automated refund rules are unstated.",
@@ -1636,7 +1647,11 @@ def augment_scopeshield_and_dependencies(
 
 
 _MINOR_DEV_TOOLING_RE = re.compile(
-    r"\b(orm|migration\s+tool|alembic|sqlalchemy|prisma|drizzle|linter|eslint|prettier|drill\s+schedule|disaster\s+recovery\s+testing|testing\s+schedule|backup\s+retention|offsite\s+replication|cache\s+ttl|log\s+format|folder\s+structure|branching\s+strategy|sequential\s+numbering)\b",
+    r"\b(orm|migration\s+(?:tool|management(?:\s+tooling)?)|database\s+migration|alembic|sqlalchemy|prisma|drizzle|"
+    r"linter|eslint|prettier|drill\s+schedule|disaster\s+recovery\s+testing|testing\s+schedule|"
+    r"backup\s+retention|offsite\s+replication|cache\s+ttl|log\s+format|folder\s+structure|branching\s+strategy|"
+    r"sequential\s+numbering|invoice\s+numbering|python(?:\s+and\s+node\.?js)?\s+version|version\s+specifications?|"
+    r"pdf\s+generation\s+engine)\b",
     re.IGNORECASE,
 )
 
@@ -1645,7 +1660,7 @@ def filter_minor_engineering_missing(reqs: List[RequirementItem]) -> List[Requir
     """Ensure internal developer tooling defaults do not pollute missing client decisions."""
     filtered: List[RequirementItem] = []
     for r in reqs:
-        if r.classification == RequirementClassification.MISSING and r.priority in (PriorityLevel.LOW, PriorityLevel.MEDIUM):
+        if r.classification == RequirementClassification.MISSING:
             blob = f"{r.title} {r.description}"
             if _MINOR_DEV_TOOLING_RE.search(blob):
                 continue
