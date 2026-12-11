@@ -297,10 +297,13 @@ export const api = {
       }
     ),
 
-  previewImpact: (projectId: string, proposedChange: string) =>
+  previewImpact: (projectId: string, proposedChange: string, targetRequirementCode?: string) =>
     request<Record<string, unknown>>(`/api/projects/${projectId}/impact-preview`, {
       method: "POST",
-      body: JSON.stringify({ proposed_change: proposedChange }),
+      body: JSON.stringify({
+        proposed_change: proposedChange,
+        ...(targetRequirementCode ? { target_requirement_code: targetRequirementCode } : {}),
+      }),
     }),
 
   listNotifications: () => request<{ notifications: NotificationRecord[] }>("/api/notifications"),

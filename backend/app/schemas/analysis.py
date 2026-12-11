@@ -322,7 +322,8 @@ class ChatActionApplyRequest(BaseModel):
 
 
 class ImpactPreviewRequest(BaseModel):
-    proposed_change: str = Field(..., min_length=5, max_length=1500)
+    proposed_change: str = Field(..., min_length=3, max_length=1500)
+    target_requirement_code: Optional[str] = Field(default=None, max_length=40)
 
 
 class ExportRequest(BaseModel):

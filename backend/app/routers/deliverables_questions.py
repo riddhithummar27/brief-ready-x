@@ -141,7 +141,11 @@ async def preview_scope_impact(
 ):
     detail = repo.get_project_detail(project_id, actor)
     try:
-        result = await evaluate_impact_preview(detail, body.proposed_change)
+        result = await evaluate_impact_preview(
+            detail,
+            body.proposed_change,
+            target_requirement_code=body.target_requirement_code,
+        )
         return result
     except GeminiUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc

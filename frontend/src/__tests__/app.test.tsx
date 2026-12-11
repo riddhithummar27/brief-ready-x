@@ -160,6 +160,71 @@ vi.mock("@/lib/api", () => ({
         },
       ],
     }),
+    previewImpact: vi.fn().mockResolvedValue({
+      proposed_change: "Add OAuth2 SSO to Account Creation",
+      target_requirement_code: "REQ-001",
+      change_type: "requirement_modification",
+      scope_delta: "Extends REQ-001 with OAuth2/OIDC SSO login.",
+      affected_requirements: [
+        {
+          code: "REQ-001",
+          title: "Account Creation",
+          classification: "confirmed",
+          impact_type: "modified",
+          current_state: "Users register before purchase",
+          proposed_state: "Supports email/password and OAuth2 SSO.",
+          evidence_quote: "Users must create an account before purchasing.",
+        },
+      ],
+      contradictions_or_conflicts: [],
+      effort_breakdown: [
+        {
+          area: "Auth/Security",
+          task: "OIDC SSO callback and account linking",
+          min_days: 1.5,
+          max_days: 2.5,
+          story_points: 3,
+          rationale: "Integrate identity provider flow.",
+        },
+      ],
+      effort_estimate: {
+        delta_story_points: "+3 story points (verified task sum)",
+        engineering_days_range: "+1.5 to 2.5 engineering days",
+        confidence_level: "High",
+        confidence_note: "Grounded in existing REQ-001 auth flow.",
+      },
+      complexity_shift: "Medium -> High",
+      completeness_impact: {
+        current_score: 68,
+        estimated_delta: "-4%",
+        projected_score: 64,
+        explanation: "Needs IdP provider selection.",
+      },
+      risk_and_cost_impact: {
+        baseline_risk_level: "Medium",
+        projected_risk_level: "High",
+        new_or_amplified_risks: ["Session linking edge cases"],
+        cost_drivers: ["Enterprise SSO plan"],
+      },
+      testing_impact: ["OIDC callback and CSRF state tests"],
+      new_or_affected_dependencies: ["Auth Service -> OIDC Provider"],
+      timeline_impact: "Adds 1.5 to 2.5 engineering days.",
+      side_by_side_comparison: [
+        { dimension: "Scope", original: "Email registration", proposed: "Email + SSO" },
+      ],
+      transparent_assumptions: ["IdP supports standard OIDC."],
+      recommended_client_questions: ["Which SSO providers should be supported?"],
+      grounding_verification: {
+        analyzed_requirements_count: 1,
+        verified_requirement_refs: ["REQ-001"],
+        dropped_unverified_refs: 0,
+        math_verified: true,
+        breakdown_sum_days: "1.5-2.5",
+        breakdown_sum_points: 3,
+        answered_questions_checked: 0,
+      },
+    }),
+    createQuestion: vi.fn().mockResolvedValue({ question: { id: "q-new" } }),
   },
 }));
 
@@ -168,6 +233,7 @@ import NewAnalysisPage from "@/app/analyze/page";
 import { AnalysisWorkspace } from "@/components/workspace/AnalysisWorkspace";
 import DeliverablesPage from "@/app/projects/[id]/deliverables/page";
 import ExportCenterPage from "@/app/projects/[id]/export/page";
+import ImpactPreviewPage from "@/app/projects/[id]/impact/page";
 import PublicClarificationPage from "@/app/clarify/[token]/page";
 import { FloatingAssistant } from "@/components/chat/FloatingAssistant";
 import { api } from "@/lib/api";
@@ -280,5 +346,30 @@ describe("BriefReady X Frontend Flows", () => {
     const thankYouBtn = await screen.findByRole("button", { name: /Thank You/i });
     fireEvent.click(thankYouBtn);
     expect(await screen.findByRole("heading", { name: /Thank You!/i })).toBeInTheDocument();
+  });
+
+  it("runs grounded What-If impact simulation with baseline selector and adds question", async () => {
+    renderWithQuery(<ImpactPreviewPage params={{ id: "demo-123" }} />);
+    const select = await screen.findByLabelText(/Target Baseline Requirement/i);
+    fireEvent.change(select, { target: { value: "REQ-001" } });
+
+    const input = screen.getByPlaceholderText(/Describe a scope change, modification, or removal/i);
+    fireEvent.change(input, { target: { value: "Add OAuth2 SSO to Account Creation" } });
+    fireEvent.click(screen.getByRole("button", { name: /Run What-If Analysis/i }));
+
+    await waitFor(() => {
+      expect(api.previewImpact).toHaveBeenCalledWith(
+        "demo-123",
+        "Add OAuth2 SSO to Account Creation",
+        "REQ-001"
+      );
+      expect(screen.getByText(/OIDC SSO callback and account linking/i)).toBeInTheDocument();
+      expect(screen.getAllByText(/\+1\.5 to 2\.5 engineering days/i).length).toBeGreaterThan(0);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Add Question/i }));
+    await waitFor(() => {
+      expect(api.createQuestion).toHaveBeenCalled();
+    });
   });
 });

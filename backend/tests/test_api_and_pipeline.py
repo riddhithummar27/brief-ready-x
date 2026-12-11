@@ -607,3 +607,116 @@ def test_chat_photo_and_scanned_pdf_upload(client):
     assert pdf_res.json()["source_type"] == "pdf_ocr"
 
 
+def test_impact_preview_grounding_and_math_verification(client: TestClient):
+    headers = {"X-Session-Id": "session-impact-verify-01"}
+    demo_res = client.post("/api/demo/load", headers=headers)
+    assert demo_res.status_code == 200
+    pid = demo_res.json()["project"]["id"]
+    detail = client.get(f"/api/projects/{pid}", headers=headers).json()
+    real_req = detail["requirements"][0]
+    real_code = real_req["code"]
+
+    # Mark first question as answered so What-If verification filters duplicate already-answered questions
+    if detail["client_questions"]:
+        q0 = detail["client_questions"][0]
+        client.patch(
+            f"/api/questions/{q0['id']}",
+            headers=headers,
+            json={"client_answer": "Stripe Checkout in USD only.", "status": "answered"},
+        )
+        answered_text = q0["question_text"]
+    else:
+        answered_text = "Which payment gateway?"
+
+    mock_impact_raw = {
+        "proposed_change": "Add SSO and Stripe multi-currency checkout",
+        "change_type": "new_feature",
+        "scope_delta": f"Extends {real_code} with OAuth2/OIDC SSO.",
+        "affected_requirements": [
+            {
+                "code": real_code,
+                "impact_type": "extends",
+                "proposed_state": "Supports both email/password and OAuth2 SSO.",
+            },
+            {
+                "code": "REQ-999",
+                "impact_type": "modified",
+                "proposed_state": "Hallucinated requirement reference that must be dropped.",
+            },
+        ],
+        "contradictions_or_conflicts": [],
+        "effort_breakdown": [
+            {
+                "area": "Auth/Security",
+                "task": "OIDC SSO integration & callback validation",
+                "min_days": 1.5,
+                "max_days": 2.5,
+                "story_points": 3,
+                "rationale": "Requires identity provider integration.",
+            },
+            {
+                "area": "QA/Testing",
+                "task": "SSO session & edge-case tests",
+                "min_days": 0.5,
+                "max_days": 1.5,
+                "story_points": 2,
+                "rationale": "Regression test auth flows.",
+            },
+        ],
+        "effort_estimate": {
+            "confidence_level": "High",
+            "confidence_note": "Grounded in existing auth module.",
+        },
+        "complexity_shift": "Medium -> High",
+        "completeness_impact": {
+            "estimated_delta": -5,
+            "explanation": "Adds new IdP configuration unknowns.",
+        },
+        "risk_and_cost_impact": {
+            "baseline_risk_level": "Medium",
+            "projected_risk_level": "High",
+            "new_or_amplified_risks": ["IdP token expiry mismatch"],
+            "cost_drivers": ["Enterprise SSO tier charges"],
+        },
+        "testing_impact": ["Verify OIDC state/nonce checks"],
+        "new_or_affected_dependencies": ["Auth Service -> Identity Provider"],
+        "timeline_impact": "Adds 2 to 4 engineering days.",
+        "side_by_side_comparison": [
+            {"dimension": "Scope", "original": real_req["title"], "proposed": f"{real_req['title']} + SSO"}
+        ],
+        "transparent_assumptions": ["Client provides SAML/OIDC metadata."],
+        "recommended_client_questions": [
+            answered_text,
+            "Which SSO identity providers (Okta, Google Workspace, Azure AD) must be supported?",
+        ],
+    }
+
+    with patch("app.services.impact_service.generate_structured_json", new=AsyncMock(return_value=mock_impact_raw)):
+        res = client.post(
+            f"/api/projects/{pid}/impact-preview",
+            headers=headers,
+            json={
+                "proposed_change": "Add SSO and Stripe multi-currency checkout",
+                "target_requirement_code": real_code,
+            },
+        )
+    assert res.status_code == 200
+    body = res.json()
+
+    # Math-locked breakdown sum: 1.5+0.5=2, 2.5+1.5=4, points=3+2=5
+    assert body["effort_estimate"]["engineering_days_range"] == "+2 to 4 engineering days"
+    assert body["effort_estimate"]["delta_story_points"] == "+5 story points (verified task sum)"
+
+    # Fabricated REQ-999 must be stripped; real requirement grounded with real DB title
+    codes = [r["code"] for r in body["affected_requirements"]]
+    assert real_code in codes
+    assert "REQ-999" not in codes
+    assert body["affected_requirements"][0]["title"] == real_req["title"]
+    assert body["grounding_verification"]["dropped_unverified_refs"] == 1
+    assert body["grounding_verification"]["math_verified"] is True
+
+    # Already-answered question filtered out, new SSO question kept
+    assert answered_text not in body["recommended_client_questions"]
+    assert any("Okta" in q for q in body["recommended_client_questions"])
+
+
