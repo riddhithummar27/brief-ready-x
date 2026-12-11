@@ -1,6 +1,6 @@
 import React from "react";
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 // Mock next/navigation
@@ -303,6 +303,69 @@ describe("BriefReady X Frontend Flows", () => {
       expect(api.analyzeProject).toHaveBeenCalled();
       expect(pushMock).toHaveBeenCalledWith("/projects/proj-456");
     });
+  });
+
+  it("shows Done (green), Running, and Queued sequentially across the 6 Multi-Agent Council steps", async () => {
+    vi.useFakeTimers();
+    let resolveAnalysis: (val: { project: { id: string; name: string } }) => void = () => {};
+    vi.mocked(api.analyzeProject).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveAnalysis = resolve;
+        }) as ReturnType<typeof api.analyzeProject>
+    );
+
+    try {
+      renderWithQuery(<NewAnalysisPage />);
+      fireEvent.change(screen.getByPlaceholderText(/Enter your project name/i), {
+        target: { value: "Council Progress App" },
+      });
+      fireEvent.change(screen.getByPlaceholderText(/Paste your client's actual message/i), {
+        target: { value: "Need login, Stripe checkout, and role permissions." },
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: /Analyze Requirements/i }));
+
+      const getStatuses = () =>
+        Array.from(document.querySelectorAll("#agent-council-list > li")).map((li) => ({
+          status: li.getAttribute("data-agent-status"),
+          badgeText: li.querySelector("span")?.textContent,
+          badgeClass: li.querySelector("span")?.className || "",
+        }));
+
+      // Initially Agent 1 is Running, Agents 2-6 are Queued
+      expect(getStatuses().map((s) => s.badgeText)).toEqual([
+        "Running",
+        "Queued",
+        "Queued",
+        "Queued",
+        "Queued",
+        "Queued",
+      ]);
+
+      // Advance 1500ms so Agent 2 is Running -> Agent 1 is Done (green), 3-6 are Queued
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1500);
+      });
+
+      const afterFirstTick = getStatuses();
+      expect(afterFirstTick.map((s) => s.badgeText)).toEqual([
+        "Done",
+        "Running",
+        "Queued",
+        "Queued",
+        "Queued",
+        "Queued",
+      ]);
+      expect(afterFirstTick[0].badgeClass).toContain("text-[#006C4C]");
+      expect(afterFirstTick[0].badgeClass).toContain("bg-[#E6F7F1]");
+
+      await act(async () => {
+        resolveAnalysis({ project: { id: "proj-council", name: "Council Progress App" } });
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("renders AnalysisWorkspace, allows requirement resolution & copy", async () => {

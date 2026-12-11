@@ -59,9 +59,12 @@ const COUNCIL_AGENTS = [
 ];
 
 const SCAN_STATUS_STEPS = [
-  "Agent 1 & 2: Extracting explicit requirements & vague phrases...",
-  "Agent 3 & 4: Auditing contradictions & technical feasibility...",
-  "Agent 5 & 6: Scoring completeness & verifying source evidence...",
+  "Agent 1: Extracting explicit functional & non-functional requirements...",
+  "Agent 2: Flagging vague adjectives & underspecified integrations...",
+  "Agent 3: Auditing role & access contradictions...",
+  "Agent 4: Evaluating technical feasibility & dependencies...",
+  "Agent 5: Detecting scope creep & missing constraints...",
+  "Agent 6: Validating source evidence & assembling final brief...",
 ];
 
 export default function NewAnalysisPage() {
@@ -76,14 +79,16 @@ export default function NewAnalysisPage() {
   const [file, setFile] = useState<File | null>(null);
 
   const [isAnalyzing, setIsAnalyzing] = useState(false);
-  const [scanStepIdx, setScanStepIdx] = useState(0);
+  const [activeAgentIdx, setActiveAgentIdx] = useState(0);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isAnalyzing) return;
-    setScanStepIdx(0);
+    setActiveAgentIdx(0);
     const interval = setInterval(() => {
-      setScanStepIdx((prev) => (prev + 1) % SCAN_STATUS_STEPS.length);
+      setActiveAgentIdx((prev) =>
+        prev < COUNCIL_AGENTS.length - 1 ? prev + 1 : prev
+      );
     }, 1500);
     return () => clearInterval(interval);
   }, [isAnalyzing]);
@@ -218,7 +223,7 @@ export default function NewAnalysisPage() {
                     Running 6-Agent X-Ray Pipeline...
                   </p>
                   <p id="scan-status-text" className="text-[13px] text-[#555F72] dark:text-[#A1ABC2]">
-                    {SCAN_STATUS_STEPS[scanStepIdx]}
+                    {SCAN_STATUS_STEPS[activeAgentIdx]}
                   </p>
                 </div>
               </div>
@@ -369,26 +374,44 @@ export default function NewAnalysisPage() {
 
             <ul id="agent-council-list" className="flex flex-col gap-2.5">
               {COUNCIL_AGENTS.map((a, idx) => {
-                const runningThis = isAnalyzing && idx === scanStepIdx * 2;
+                const status = !isAnalyzing
+                  ? "Ready"
+                  : idx < activeAgentIdx
+                    ? "Done"
+                    : idx === activeAgentIdx
+                      ? "Running"
+                      : "Queued";
+
+                const badgeClasses =
+                  status === "Done"
+                    ? "bg-[#E6F7F1] text-[#006C4C] border border-[#20A779]/30 dark:bg-[#20A779]/20 dark:text-[#6EE7B7]"
+                    : status === "Running"
+                      ? "bg-[#EAF0FF] text-[#315EF5] border border-[#315EF5]/30 dark:bg-[#315EF5]/20 dark:text-[#93C5FD]"
+                      : status === "Queued"
+                        ? "bg-[#FFF5E5] text-[#462A00] border border-[#E9A23B]/30 dark:bg-[#E9A23B]/20 dark:text-[#FCD34D]"
+                        : "bg-white dark:bg-[#172443] border border-[#E2E6F0] dark:border-[#3A4667] text-[#555F72] dark:text-[#A1ABC2]";
+
+                const rowBorder =
+                  status === "Done"
+                    ? "border-[#20A779]/40"
+                    : status === "Running"
+                      ? "border-[#315EF5]/50"
+                      : "border-[#E2E6F0] dark:border-[#3A4667]";
+
                 return (
                   <li
                     key={a.id}
-                    className="flex items-start justify-between gap-3 p-3 rounded-lg bg-[#F1F4FA] dark:bg-[#1D2A4A] border border-[#E2E6F0] dark:border-[#3A4667]"
+                    data-agent-status={status.toLowerCase()}
+                    className={`flex items-start justify-between gap-3 p-3 rounded-lg bg-[#F1F4FA] dark:bg-[#1D2A4A] border transition-colors ${rowBorder}`}
                   >
                     <div>
                       <p className="text-sm font-semibold text-[#172443] dark:text-white">{a.name}</p>
                       <p className="text-[13px] text-[#555F72] dark:text-[#A1ABC2]">{a.role}</p>
                     </div>
                     <span
-                      className={`text-xs font-semibold px-2.5 py-0.5 rounded-full shrink-0 ${
-                        isAnalyzing
-                          ? runningThis
-                            ? "bg-[#EAF0FF] text-[#315EF5]"
-                            : "bg-[#FFF5E5] text-[#462A00]"
-                          : "bg-white dark:bg-[#172443] border border-[#E2E6F0] dark:border-[#3A4667] text-[#555F72] dark:text-[#A1ABC2]"
-                      }`}
+                      className={`text-xs font-semibold px-2.5 py-0.5 rounded-full shrink-0 ${badgeClasses}`}
                     >
-                      {isAnalyzing ? (runningThis ? "Running" : "Queued") : "Ready"}
+                      {status}
                     </span>
                   </li>
                 );
