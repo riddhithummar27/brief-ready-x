@@ -208,7 +208,7 @@ export default function LandingPage() {
 
             {/* Real Three.js 3D Interactive Scene */}
             <div className="lg:col-span-6 relative">
-              <div className="relative w-full min-h-[460px] rounded-xl bg-light-surface-low border border-border-subtle overflow-hidden">
+              <div className="relative w-full min-h-[500px] flex items-center justify-center">
                 <HeroDocument3D />
               </div>
             </div>

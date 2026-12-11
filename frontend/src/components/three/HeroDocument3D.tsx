@@ -6,8 +6,8 @@ import { WebGLErrorBoundary, useWebGLSupport } from "./WebGLGuard";
 
 function Hero3DFallback() {
   return (
-    <div className="w-full h-[460px] flex items-center justify-center p-6">
-      <div className="relative w-80 rounded-xl bg-white border border-[#E2E6F0] shadow-soft p-6 flex flex-col gap-3">
+    <div className="w-full h-[500px] flex items-center justify-center p-4">
+      <div className="relative w-full max-w-md rounded-xl bg-white border border-[#E2E6F0] shadow-soft p-6 flex flex-col gap-3">
         <div className="flex items-center justify-between border-b border-[#E2E6F0] pb-2">
           <span className="font-mono text-[10px] font-semibold text-[#798398]">
             CLIENT REQUEST • RAW TEXT
@@ -66,10 +66,13 @@ interface TextSegment {
   flagged?: boolean;
 }
 
-const PARAGRAPH_LINES: Array<{ y: number; size?: number; weight?: string; segments: TextSegment[] }> = [
+const CANVAS_W = 1140;
+const CANVAS_H = 1260;
+
+const PARAGRAPH_LINES: Array<{ y: number; size?: number; segments: TextSegment[] }> = [
   {
-    y: 310,
-    size: 29,
+    y: 300,
+    size: 31,
     segments: [
       { text: "Hi team, we need a " },
       { text: "modern website", flagged: true },
@@ -77,53 +80,53 @@ const PARAGRAPH_LINES: Array<{ y: number; size?: number; weight?: string; segmen
     ],
   },
   {
-    y: 368,
-    size: 29,
+    y: 360,
+    size: 31,
     segments: [
       { text: "similar to Amazon", flagged: true },
       { text: " where customers browse and" },
     ],
   },
   {
-    y: 426,
-    size: 29,
+    y: 420,
+    size: 31,
     segments: [{ text: "buy products quickly from desktop or mobile." }],
   },
   {
-    y: 526,
-    size: 29,
+    y: 515,
+    size: 31,
     segments: [
       { text: "Users should log in, check out with a " },
       { text: "simple", flagged: true },
     ],
   },
   {
-    y: 584,
-    size: 29,
+    y: 575,
+    size: 31,
     segments: [
       { text: "payment system", flagged: true },
       { text: ", and track orders in real time." },
     ],
   },
   {
-    y: 642,
-    size: 29,
+    y: 635,
+    size: 31,
     segments: [
       { text: "Please make the whole flow " },
       { text: "fast & user-friendly.", flagged: true },
     ],
   },
   {
-    y: 742,
-    size: 29,
+    y: 730,
+    size: 31,
     segments: [
       { text: "Only administrators", flagged: true },
       { text: " can access analytics reports," },
     ],
   },
   {
-    y: 800,
-    size: 29,
+    y: 790,
+    size: 31,
     segments: [
       { text: "though " },
       { text: "every registered user", flagged: true },
@@ -131,69 +134,68 @@ const PARAGRAPH_LINES: Array<{ y: number; size?: number; weight?: string; segmen
     ],
   },
   {
-    y: 900,
-    size: 29,
+    y: 885,
+    size: 31,
     segments: [
       { text: "We want the full platform built and launched " },
       { text: "ASAP!", flagged: true },
     ],
   },
   {
-    y: 960,
-    size: 27,
+    y: 945,
+    size: 29,
     segments: [{ text: "Let us know when we can kick off development." }],
   },
 ];
 
 function createDocumentTexture(highlighted: boolean, maxAnisotropy: number): THREE.CanvasTexture {
   const canvas = document.createElement("canvas");
-  canvas.width = 1024;
-  canvas.height = 1320;
+  canvas.width = CANVAS_W;
+  canvas.height = CANVAS_H;
   const ctx = canvas.getContext("2d");
 
   if (ctx) {
-    // Pure crisp paper background (no green/yellow/red blocks)
     ctx.fillStyle = "#FFFFFF";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-    // Subtle neutral top bar
+    // Crisp top header accent bar
     ctx.fillStyle = highlighted ? "#E45D68" : "#172443";
     ctx.fillRect(0, 0, canvas.width, 12);
 
     // Subtle paper margin rule
     ctx.strokeStyle = "#E2E6F0";
     ctx.lineWidth = 2;
-    ctx.strokeRect(44, 48, canvas.width - 88, canvas.height - 96);
+    ctx.strokeRect(44, 44, canvas.width - 88, canvas.height - 88);
 
     // Header metadata line
     ctx.fillStyle = "#798398";
-    ctx.font = "600 19px monospace";
-    ctx.fillText("FROM: CLIENT@COMPANY.COM", 80, 102);
+    ctx.font = "600 20px monospace";
+    ctx.fillText("FROM: CLIENT@COMPANY.COM", 82, 98);
 
     ctx.fillStyle = highlighted ? "#AA3240" : "#555F72";
-    ctx.font = "700 18px monospace";
-    ctx.fillText(highlighted ? "STATUS: AMBIGUITIES DETECTED" : "STATUS: RAW REQUEST", 620, 102);
+    ctx.font = "700 19px monospace";
+    ctx.fillText(highlighted ? "STATUS: AMBIGUITIES DETECTED" : "STATUS: RAW REQUEST", 698, 98);
 
     // Document Title
     ctx.fillStyle = "#172443";
-    ctx.font = "700 38px Inter, system-ui, sans-serif";
-    ctx.fillText("Subject: New E-Commerce Platform", 80, 174);
+    ctx.font = "700 40px Inter, system-ui, sans-serif";
+    ctx.fillText("Subject: New E-Commerce Platform", 82, 168);
 
     ctx.fillStyle = "#798398";
-    ctx.font = "500 22px Inter, system-ui, sans-serif";
-    ctx.fillText("Incoming client email  •  Unstructured requirement brief", 80, 214);
+    ctx.font = "500 23px Inter, system-ui, sans-serif";
+    ctx.fillText("Incoming client email  •  Unstructured requirement brief", 82, 208);
 
     ctx.strokeStyle = "#E2E6F0";
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(80, 246);
-    ctx.lineTo(944, 246);
+    ctx.moveTo(82, 240);
+    ctx.lineTo(CANVAS_W - 82, 240);
     ctx.stroke();
 
     // Render Paragraphs cleanly
     PARAGRAPH_LINES.forEach((line) => {
-      let cursorX = 80;
-      const fontSize = line.size || 29;
+      let cursorX = 82;
+      const fontSize = line.size || 31;
 
       line.segments.forEach((seg) => {
         const useRed = highlighted && seg.flagged;
@@ -202,7 +204,6 @@ function createDocumentTexture(highlighted: boolean, maxAnisotropy: number): THR
         const w = metrics.width;
 
         if (useRed) {
-          // Highlight word in crisp red pill + red underline
           drawRoundedRect(ctx, cursorX - 6, line.y - fontSize - 2, w + 12, fontSize + 12, 8);
           ctx.fillStyle = "#FFEDEC";
           ctx.fill();
@@ -221,27 +222,27 @@ function createDocumentTexture(highlighted: boolean, maxAnisotropy: number): THR
       });
     });
 
-    // Subtle bottom footer
+    // Bottom footer (tight proportional spacing, no empty gap at bottom)
     ctx.strokeStyle = "#E2E6F0";
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(80, 1120);
-    ctx.lineTo(944, 1120);
+    ctx.moveTo(82, 1055);
+    ctx.lineTo(CANVAS_W - 82, 1055);
     ctx.stroke();
 
     ctx.fillStyle = highlighted ? "#AA3240" : "#798398";
-    ctx.font = "600 21px monospace";
+    ctx.font = "600 22px monospace";
     ctx.fillText(
       highlighted
         ? "X-RAY RESULT: 6 VAGUE / CONFLICTING PHRASES FLAGGED (?)"
         : "READY FOR BRIEFREADY X REQUIREMENT SCAN...",
-      80,
-      1174
+      82,
+      1112
     );
 
     ctx.fillStyle = "#798398";
-    ctx.font = "400 20px Inter, system-ui, sans-serif";
-    ctx.fillText("Page 1 of 1  •  Original request preserved verbatim", 80, 1218);
+    ctx.font = "400 21px Inter, system-ui, sans-serif";
+    ctx.fillText("Page 1 of 1  •  Original request preserved verbatim", 82, 1158);
   }
 
   const tex = new THREE.CanvasTexture(canvas);
@@ -260,12 +261,10 @@ function createPopupBadgeTexture(label: string, questionHint: string, maxAnisotr
   if (ctx) {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    // Subtle drop shadow backdrop
     drawRoundedRect(ctx, 10, 14, 440, 102, 24);
     ctx.fillStyle = "rgba(23, 36, 67, 0.16)";
     ctx.fill();
 
-    // Red pill card
     drawRoundedRect(ctx, 6, 8, 440, 102, 24);
     ctx.fillStyle = "#FFFFFF";
     ctx.fill();
@@ -273,7 +272,6 @@ function createPopupBadgeTexture(label: string, questionHint: string, maxAnisotr
     ctx.lineWidth = 4;
     ctx.stroke();
 
-    // Red circle with white question mark (?)
     ctx.beginPath();
     ctx.arc(58, 59, 30, 0, Math.PI * 2);
     ctx.fillStyle = "#E45D68";
@@ -285,7 +283,6 @@ function createPopupBadgeTexture(label: string, questionHint: string, maxAnisotr
     ctx.textBaseline = "middle";
     ctx.fillText("?", 58, 61);
 
-    // Label + question hint
     ctx.textAlign = "left";
     ctx.textBaseline = "alphabetic";
     ctx.fillStyle = "#AA3240";
@@ -332,11 +329,11 @@ function Hero3DCanvasInner() {
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    const width = canvas.clientWidth || 560;
-    const height = canvas.clientHeight || 460;
+    const width = canvas.clientWidth || 580;
+    const height = canvas.clientHeight || 500;
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 100);
-    camera.position.set(0, 0.05, 5.15);
+    camera.position.set(0, 0.02, 5.05);
 
     const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
     renderer.setSize(width, height, false);
@@ -350,13 +347,13 @@ function Hero3DCanvasInner() {
 
     const maxAniso = renderer.capabilities.getMaxAnisotropy();
 
-    // Central 3D Document Group (NO side floating shapes outside page)
+    // Central 3D Document Group sized to fill the Hero frame cleanly
     const docGroup = new THREE.Group();
     scene.add(docGroup);
 
-    const docW = 2.65;
-    const docH = 3.42;
-    const docGeo = new THREE.BoxGeometry(docW, docH, 0.1);
+    const docW = 3.12;
+    const docH = 3.45;
+    const docGeo = new THREE.BoxGeometry(docW, docH, 0.09);
     const docMat = new THREE.MeshPhysicalMaterial({
       color: 0xffffff,
       roughness: 0.25,
@@ -366,22 +363,22 @@ function Hero3DCanvasInner() {
     docGroup.add(docMesh);
 
     const edges = new THREE.EdgesGeometry(docGeo);
-    const lineMat = new THREE.LineBasicMaterial({ color: 0xc4c5d8, transparent: true, opacity: 0.75 });
+    const lineMat = new THREE.LineBasicMaterial({ color: 0xc4c5d8, transparent: true, opacity: 0.85 });
     const wireframe = new THREE.LineSegments(edges, lineMat);
     docGroup.add(wireframe);
 
     // Subtle back page for 3D depth
     const backGeo = new THREE.BoxGeometry(docW, docH, 0.04);
-    const backMat = new THREE.MeshStandardMaterial({ color: 0xf1f4fa, roughness: 0.5 });
+    const backMat = new THREE.MeshStandardMaterial({ color: 0xeaf0ff, roughness: 0.55 });
     const backSheet = new THREE.Mesh(backGeo, backMat);
-    backSheet.position.set(0.11, -0.1, -0.14);
+    backSheet.position.set(0.08, -0.08, -0.12);
     docGroup.add(backSheet);
 
     // Dual-texture ShaderMaterial face revealing red highlights as laser beam scans down
     const rawTexture = createDocumentTexture(false, maxAniso);
     const scannedTexture = createDocumentTexture(true, maxAniso);
-    const faceW = 2.58;
-    const faceH = 3.34;
+    const faceW = 3.04;
+    const faceH = 3.37;
     const faceGeo = new THREE.PlaneGeometry(faceW, faceH);
     const faceMat = new THREE.ShaderMaterial({
       uniforms: {
@@ -393,25 +390,30 @@ function Hero3DCanvasInner() {
       fragmentShader: FRAGMENT_SHADER,
     });
     const faceMesh = new THREE.Mesh(faceGeo, faceMat);
-    faceMesh.position.z = 0.054;
+    faceMesh.position.z = 0.049;
     docGroup.add(faceMesh);
 
-    // Cyan Scanning Beam
-    const beamGeo = new THREE.BoxGeometry(2.74, 0.045, 0.18);
-    const beamMat = new THREE.MeshBasicMaterial({ color: 0x58c8e8, transparent: true, opacity: 0.92 });
+    // Cyan Scanning Beam strictly matched to exact inner page width (faceW) & flush with paper face
+    const beamGeo = new THREE.PlaneGeometry(faceW, 0.032);
+    const beamMat = new THREE.MeshBasicMaterial({
+      color: 0x58c8e8,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+    });
     const scanBeam = new THREE.Mesh(beamGeo, beamMat);
-    scanBeam.position.z = 0.09;
+    scanBeam.position.z = 0.054;
     docGroup.add(scanBeam);
 
-    const glowGeo = new THREE.PlaneGeometry(2.62, 0.26);
+    const glowGeo = new THREE.PlaneGeometry(faceW, 0.18);
     const glowMat = new THREE.MeshBasicMaterial({
       color: 0x58c8e8,
       transparent: true,
-      opacity: 0.2,
-      side: THREE.DoubleSide,
+      opacity: 0.18,
+      depthWrite: false,
     });
     const scanGlow = new THREE.Mesh(glowGeo, glowMat);
-    scanGlow.position.z = 0.065;
+    scanGlow.position.z = 0.052;
     docGroup.add(scanGlow);
 
     // Pop-up "?" Callouts anchored directly over the scanned phrases on the page
@@ -419,38 +421,38 @@ function Hero3DCanvasInner() {
       {
         label: "ASAP ?",
         hint: "Target launch date?",
-        x: 0.45,
-        canvasY: 900,
-        uvY: 1 - 900 / 1320,
-        scaleW: 1.24,
-        scaleH: 0.345,
+        x: 0.52,
+        canvasY: 885,
+        uvY: 1 - 885 / CANVAS_H,
+        scaleW: 1.3,
+        scaleH: 0.36,
       },
       {
         label: "Conflict ?",
         hint: "Admin vs User reports",
-        x: -0.35,
-        canvasY: 758,
-        uvY: 1 - 758 / 1320,
-        scaleW: 1.28,
-        scaleH: 0.355,
+        x: -0.44,
+        canvasY: 746,
+        uvY: 1 - 746 / CANVAS_H,
+        scaleW: 1.34,
+        scaleH: 0.37,
       },
       {
         label: "Payment ?",
         hint: "Gateway & refunds?",
-        x: 0.32,
-        canvasY: 560,
-        uvY: 1 - 560 / 1320,
-        scaleW: 1.24,
-        scaleH: 0.345,
+        x: 0.38,
+        canvasY: 550,
+        uvY: 1 - 550 / CANVAS_H,
+        scaleW: 1.3,
+        scaleH: 0.36,
       },
       {
         label: "Amazon ?",
         hint: "Exact v1 scope?",
-        x: -0.38,
-        canvasY: 360,
-        uvY: 1 - 360 / 1320,
-        scaleW: 1.2,
-        scaleH: 0.335,
+        x: -0.46,
+        canvasY: 350,
+        uvY: 1 - 350 / CANVAS_H,
+        scaleW: 1.26,
+        scaleH: 0.35,
       },
     ];
 
@@ -464,9 +466,9 @@ function Hero3DCanvasInner() {
         depthTest: false,
       });
       const mesh = new THREE.Mesh(geo, mat);
-      const baseY = (0.5 - spec.canvasY / 1320) * faceH + 0.16;
+      const baseY = (0.5 - spec.canvasY / CANVAS_H) * faceH + 0.15;
       mesh.position.set(spec.x, baseY, 0.08);
-      mesh.scale.set(0.7, 0.7, 0.7);
+      mesh.scale.set(0.72, 0.72, 1);
       mesh.renderOrder = 10;
       docGroup.add(mesh);
       return { mesh, mat, geo, tex, baseY, uvY: spec.uvY, pop: 0 };
@@ -511,31 +513,31 @@ function Hero3DCanvasInner() {
 
       docGroup.rotation.y = THREE.MathUtils.lerp(
         docGroup.rotation.y,
-        mouseX * 0.28 + Math.sin(t * 0.45) * 0.08,
+        mouseX * 0.24 + Math.sin(t * 0.45) * 0.06,
         0.06
       );
       docGroup.rotation.x = THREE.MathUtils.lerp(
         docGroup.rotation.x,
-        -mouseY * 0.16 + scrollFactor * 0.12,
+        -mouseY * 0.14 + scrollFactor * 0.1,
         0.06
       );
-      docGroup.position.y = Math.sin(t * 1.1) * 0.05;
+      docGroup.position.y = Math.sin(t * 1.1) * 0.035;
 
-      // Scan beam sweeps top -> bottom (0.0s -> 2.8s), holds results (2.8s -> 5.6s), resets (5.6s -> 6.4s)
-      let beamUvY = 0.02;
+      // Scan beam sweeps strictly inside the paper (UV 0.96 -> 0.04)
+      let beamUvY = 0.04;
       let beamOpacity = 0.92;
       let resetStage = false;
 
       if (phase < 2.8) {
         const p = phase / 2.8;
-        beamUvY = 0.98 - p * 0.94;
+        beamUvY = 0.96 - p * 0.92;
         beamOpacity = 0.92;
       } else if (phase < 5.7) {
         beamUvY = 0.04;
         beamOpacity = 0.18;
       } else {
         resetStage = true;
-        beamUvY = 0.99;
+        beamUvY = 0.97;
         beamOpacity = 0.0;
       }
 
@@ -547,7 +549,6 @@ function Hero3DCanvasInner() {
       scanBeam.position.y = beamWorldY;
       scanGlow.position.y = beamWorldY;
 
-      // Pop up red "?" badges in 3D right after the beam passes each phrase
       popups.forEach((item, idx) => {
         const shouldShow = !resetStage && beamUvY <= item.uvY + 0.02;
         const target = shouldShow ? 1 : 0;
@@ -556,8 +557,8 @@ function Hero3DCanvasInner() {
         item.mat.opacity = item.pop;
         const s = 0.72 + item.pop * 0.28;
         item.mesh.scale.set(s, s, 1);
-        item.mesh.position.z = 0.08 + item.pop * (0.28 + idx * 0.03);
-        item.mesh.position.y = item.baseY + item.pop * 0.08 + Math.sin(t * 2.2 + idx) * 0.015 * item.pop;
+        item.mesh.position.z = 0.075 + item.pop * (0.24 + idx * 0.03);
+        item.mesh.position.y = item.baseY + item.pop * 0.06 + Math.sin(t * 2.2 + idx) * 0.012 * item.pop;
       });
 
       renderer.render(scene, camera);
@@ -596,7 +597,7 @@ function Hero3DCanvasInner() {
     <canvas
       ref={canvasRef}
       id="hero-3d-canvas"
-      className="w-full h-[460px] block cursor-grab active:cursor-grabbing"
+      className="w-full h-[500px] block cursor-grab active:cursor-grabbing"
       aria-label="Interactive 3D requirement scanning document"
     />
   );
