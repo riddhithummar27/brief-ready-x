@@ -118,6 +118,48 @@ vi.mock("@/lib/api", () => ({
       filename: "novacart.pdf",
       textPreview: "# NovaCart",
     }),
+    getPublicClarification: vi.fn().mockResolvedValue({
+      project_id: "proj-456",
+      project_name: "Client Portal Build",
+      category: "SaaS Web App",
+      questions: [
+        {
+          id: "q-1",
+          project_id: "proj-456",
+          question_text: "Which payment gateway should be integrated?",
+          reason: "Affects API architecture and fees.",
+          priority: "critical",
+          related_requirement_code: "REQ-002",
+          status: "unanswered",
+          client_answer: "",
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+      ],
+    }),
+    submitPublicClarification: vi.fn().mockResolvedValue({
+      updated_count: 1,
+      updated_requirements_count: 1,
+      brief_regenerated: true,
+      completeness_score: 84,
+      project_id: "proj-456",
+      project_name: "Client Portal Build",
+      category: "SaaS Web App",
+      questions: [
+        {
+          id: "q-1",
+          project_id: "proj-456",
+          question_text: "Which payment gateway should be integrated?",
+          reason: "Affects API architecture and fees.",
+          priority: "critical",
+          related_requirement_code: "REQ-002",
+          status: "answered",
+          client_answer: "Use Stripe Checkout.",
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+      ],
+    }),
   },
 }));
 
@@ -126,6 +168,7 @@ import NewAnalysisPage from "@/app/analyze/page";
 import { AnalysisWorkspace } from "@/components/workspace/AnalysisWorkspace";
 import DeliverablesPage from "@/app/projects/[id]/deliverables/page";
 import ExportCenterPage from "@/app/projects/[id]/export/page";
+import PublicClarificationPage from "@/app/clarify/[token]/page";
 import { FloatingAssistant } from "@/components/chat/FloatingAssistant";
 import { api } from "@/lib/api";
 
@@ -214,5 +257,28 @@ describe("BriefReady X Frontend Flows", () => {
     await waitFor(() => {
       expect(api.exportBrief).toHaveBeenCalledWith("demo-123", "pdf", true);
     });
+  });
+
+  it("shows Edit Response and Thank You options after submitting client clarification form", async () => {
+    renderWithQuery(<PublicClarificationPage params={{ token: "tok-123" }} />);
+    const textarea = await screen.findByPlaceholderText(/Enter your decision or clarification here/i);
+    fireEvent.change(textarea, { target: { value: "Use Stripe Checkout." } });
+    fireEvent.click(screen.getByRole("button", { name: /Submit Clarifications/i }));
+
+    await waitFor(() => {
+      expect(api.submitPublicClarification).toHaveBeenCalledWith("tok-123", [
+        { question_id: "q-1", client_answer: "Use Stripe Checkout." },
+      ]);
+      expect(screen.getByRole("button", { name: /Edit Response/i })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /Thank You/i })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Edit Response/i }));
+    expect(await screen.findByDisplayValue("Use Stripe Checkout.")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Save Updated Clarifications/i }));
+    const thankYouBtn = await screen.findByRole("button", { name: /Thank You/i });
+    fireEvent.click(thankYouBtn);
+    expect(await screen.findByRole("heading", { name: /Thank You!/i })).toBeInTheDocument();
   });
 });
