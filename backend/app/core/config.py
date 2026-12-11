@@ -37,7 +37,7 @@ class Settings(BaseSettings):
     supabase_storage_bucket: str = "project-documents"
 
     # Security & Limits
-    allowed_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
+    allowed_origins: str = "http://localhost:3000,http://127.0.0.1:3000,https://brief-ready-x.vercel.app"
     max_upload_size: int = 10 * 1024 * 1024  # 10 MB
     max_request_chars: int = 80_000
     rate_limit_per_minute: int = 30

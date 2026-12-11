@@ -5,7 +5,12 @@
       "root": "backend",
       "framework": "fastapi",
       "entrypoint": "app/main.py",
-      "buildCommand": "pip install -r requirements.txt"
+      "buildCommand": "pip install -r requirements.txt",
+      "functions": {
+        "app/main.py": {
+          "maxDuration": 60
+        }
+      }
     },
     "frontend": {
       "root": "frontend",
