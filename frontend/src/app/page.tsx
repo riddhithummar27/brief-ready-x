@@ -126,6 +126,18 @@ export default function LandingPage() {
 
           <div className="flex items-center gap-2 shrink-0">
             <Link
+              href="/login"
+              className="hidden sm:inline-flex items-center justify-center px-3 py-2 rounded font-label text-[14px] font-semibold text-muted-text hover:text-deep-navy transition-colors"
+            >
+              Login
+            </Link>
+            <Link
+              href="/signup"
+              className="hidden sm:inline-flex items-center justify-center px-3.5 py-2 rounded bg-soft-blue text-primary-blue font-label text-[14px] font-semibold hover:bg-primary-blue hover:text-white transition-colors"
+            >
+              Sign Up
+            </Link>
+            <Link
               href="/dashboard"
               className="hidden sm:inline-flex items-center justify-center px-4 py-2 rounded bg-light-surface-lowest text-deep-navy border border-border-strong font-label text-[14px] font-semibold hover:bg-soft-blue transition-colors"
             >

@@ -1,11 +1,12 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Menu, Moon, Sun, X } from "lucide-react";
+import { LogOut, Menu, Moon, Sun, UserCheck, X } from "lucide-react";
 import { BriefReadyLogo } from "@/components/brand/BriefReadyLogo";
 import { Button, cn } from "@/components/ui/primitives";
+import { AuthUser, clearAuthSession, getStoredAuthUser } from "@/lib/session";
 import { useBriefStore } from "@/store/useBriefStore";
 
 const NAV_LINKS = [
@@ -19,7 +20,19 @@ const NAV_LINKS = [
 export function PublicNav() {
   const pathname = usePathname();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const { darkMode, toggleDarkMode } = useBriefStore();
+
+  useEffect(() => {
+    const sync = () => setAuthUser(getStoredAuthUser());
+    sync();
+    window.addEventListener("brx-auth-changed", sync);
+    window.addEventListener("storage", sync);
+    return () => {
+      window.removeEventListener("brx-auth-changed", sync);
+      window.removeEventListener("storage", sync);
+    };
+  }, []);
 
   return (
     <header className="sticky top-0 z-40 border-b border-[#E2E6F0] dark:border-[#232F4F] bg-white/95 dark:bg-[#172443]/95 backdrop-blur-md">
@@ -59,16 +72,39 @@ export function PublicNav() {
           >
             {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           </button>
-          <Link href="/auth">
-            <Button variant="ghost" size="sm">
-              Sign In
-            </Button>
-          </Link>
-          <Link href="/dashboard">
-            <Button variant="outline" size="sm">
-              Workspace
-            </Button>
-          </Link>
+          {authUser ? (
+            <div className="flex items-center gap-2">
+              <Link
+                href="/auth"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#E6F7F1] text-[#006C4C] text-xs font-semibold"
+              >
+                <UserCheck className="w-3.5 h-3.5" />
+                {authUser.full_name || authUser.email}
+              </Link>
+              <button
+                type="button"
+                onClick={() => clearAuthSession()}
+                title="Sign Out"
+                aria-label="Sign Out"
+                className="w-8 h-8 rounded-lg border border-border flex items-center justify-center text-ink-secondary hover:text-[#AA3240]"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ) : (
+            <>
+              <Link href="/login">
+                <Button variant="ghost" size="sm">
+                  Login
+                </Button>
+              </Link>
+              <Link href="/signup">
+                <Button variant="outline" size="sm">
+                  Sign Up
+                </Button>
+              </Link>
+            </>
+          )}
           <Link href="/analyze">
             <Button variant="primary" size="sm">
               New Analysis
@@ -99,6 +135,20 @@ export function PublicNav() {
             </Link>
           ))}
           <div className="pt-2 flex flex-col gap-2">
+            {!authUser && (
+              <div className="grid grid-cols-2 gap-2">
+                <Link href="/login" onClick={() => setMobileOpen(false)}>
+                  <Button variant="outline" className="w-full">
+                    Login
+                  </Button>
+                </Link>
+                <Link href="/signup" onClick={() => setMobileOpen(false)}>
+                  <Button variant="outline" className="w-full">
+                    Sign Up
+                  </Button>
+                </Link>
+              </div>
+            )}
             <Link href="/dashboard" onClick={() => setMobileOpen(false)}>
               <Button variant="outline" className="w-full">
                 Workspace

@@ -720,3 +720,91 @@ def test_impact_preview_grounding_and_math_verification(client: TestClient):
     assert any("Okta" in q for q in body["recommended_client_questions"])
 
 
+def test_signup_verification_login_and_password_reset(client: TestClient):
+    headers = {"X-Session-Id": "session-auth-flow-01"}
+
+    # 1. Sign up generates 6-digit verification code
+    signup_res = client.post(
+        "/api/auth/signup",
+        headers=headers,
+        json={
+            "full_name": "Alex Rivera",
+            "email": "alex@briefready.test",
+            "password": "Password123",
+        },
+    )
+    assert signup_res.status_code == 201
+    signup_data = signup_res.json()
+    assert signup_data["requires_verification"] is True
+    otp = signup_data["verification_code"]
+    assert len(otp) == 6 and otp.isdigit()
+
+    # 2. Login before verification must fail with 403
+    unverified_login = client.post(
+        "/api/auth/login",
+        headers=headers,
+        json={"email": "alex@briefready.test", "password": "Password123"},
+    )
+    assert unverified_login.status_code == 403
+
+    # 3. Wrong OTP fails
+    bad_verify = client.post(
+        "/api/auth/verify-email",
+        headers=headers,
+        json={"email": "alex@briefready.test", "code": "000000"},
+    )
+    assert bad_verify.status_code == 400
+
+    # 4. Valid OTP verifies email & issues signed access token
+    verify_res = client.post(
+        "/api/auth/verify-email",
+        headers=headers,
+        json={"email": "alex@briefready.test", "code": otp},
+    )
+    assert verify_res.status_code == 200
+    verify_data = verify_res.json()
+    assert verify_data["verified"] is True
+    token = verify_data["access_token"]
+    assert token.startswith("brx_tok.")
+
+    # 5. Authenticated /api/auth/me works
+    me_res = client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"})
+    assert me_res.status_code == 200
+    assert me_res.json()["user"]["email"] == "alex@briefready.test"
+    assert me_res.json()["user"]["email_verified"] is True
+
+    # 6. Login with verified account succeeds (wrong password fails)
+    bad_pw = client.post(
+        "/api/auth/login",
+        headers=headers,
+        json={"email": "alex@briefready.test", "password": "WrongPassword9"},
+    )
+    assert bad_pw.status_code == 401
+    good_login = client.post(
+        "/api/auth/login",
+        headers=headers,
+        json={"email": "alex@briefready.test", "password": "Password123"},
+    )
+    assert good_login.status_code == 200
+    assert good_login.json()["access_token"].startswith("brx_tok.")
+
+    # 7. Forgot password + reset password with verification code
+    forgot_res = client.post(
+        "/api/auth/forgot-password",
+        json={"email": "alex@briefready.test"},
+    )
+    assert forgot_res.status_code == 200
+    reset_code = forgot_res.json()["reset_code"]
+    reset_res = client.post(
+        "/api/auth/reset-password",
+        json={"email": "alex@briefready.test", "code": reset_code, "new_password": "NewPassword456"},
+    )
+    assert reset_res.status_code == 200
+    relogin = client.post(
+        "/api/auth/login",
+        headers=headers,
+        json={"email": "alex@briefready.test", "password": "NewPassword456"},
+    )
+    assert relogin.status_code == 200
+
+

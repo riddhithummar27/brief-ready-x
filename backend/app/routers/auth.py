@@ -1,0 +1,281 @@
+"""Authentication, Sign-Up, Login, and Email/OTP Verification endpoints."""
+
+from __future__ import annotations
+
+import logging
+import re
+import smtplib
+from email.message import EmailMessage
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import BaseModel, Field, field_validator
+
+from app.core.config import get_settings
+from app.core.security import get_actor_context, limiter
+from app.db.repository import BriefRepository, get_repository
+
+logger = logging.getLogger("briefready.auth")
+
+router = APIRouter(prefix="/api/auth", tags=["Authentication"])
+
+_EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
+
+
+def _validate_email(val: str) -> str:
+    cleaned = (val or "").strip().lower()
+    if not _EMAIL_RE.fullmatch(cleaned):
+        raise ValueError("Please enter a valid email address.")
+    return cleaned
+
+
+class SignupRequest(BaseModel):
+    full_name: str = Field(..., min_length=2, max_length=120)
+    email: str = Field(..., min_length=5, max_length=200)
+    password: str = Field(..., min_length=8, max_length=128)
+
+    @field_validator("email")
+    @classmethod
+    def check_email(cls, v: str) -> str:
+        return _validate_email(v)
+
+    @field_validator("password")
+    @classmethod
+    def check_password_strength(cls, v: str) -> str:
+        if not any(c.isdigit() for c in v) or not any(c.isalpha() for c in v):
+            raise ValueError("Password must be at least 8 characters and include letters and a number.")
+        return v
+
+
+class VerifyEmailRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=200)
+    code: str = Field(..., min_length=6, max_length=12)
+
+    @field_validator("email")
+    @classmethod
+    def check_email(cls, v: str) -> str:
+        return _validate_email(v)
+
+
+class ResendCodeRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=200)
+
+    @field_validator("email")
+    @classmethod
+    def check_email(cls, v: str) -> str:
+        return _validate_email(v)
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=200)
+    password: str = Field(..., min_length=1, max_length=128)
+
+    @field_validator("email")
+    @classmethod
+    def check_email(cls, v: str) -> str:
+        return _validate_email(v)
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=200)
+
+    @field_validator("email")
+    @classmethod
+    def check_email(cls, v: str) -> str:
+        return _validate_email(v)
+
+
+class ResetPasswordRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=200)
+    code: str = Field(..., min_length=6, max_length=12)
+    new_password: str = Field(..., min_length=8, max_length=128)
+
+    @field_validator("email")
+    @classmethod
+    def check_email(cls, v: str) -> str:
+        return _validate_email(v)
+
+    @field_validator("new_password")
+    @classmethod
+    def check_password_strength(cls, v: str) -> str:
+        if not any(c.isdigit() for c in v) or not any(c.isalpha() for c in v):
+            raise ValueError("Password must be at least 8 characters and include letters and a number.")
+        return v
+
+
+def _try_send_otp_email(to_email: str, subject: str, body_text: str) -> bool:
+    settings = get_settings()
+    if not settings.is_smtp_configured:
+        return False
+    try:
+        msg = EmailMessage()
+        msg["Subject"] = subject
+        msg["From"] = settings.smtp_from
+        msg["To"] = to_email
+        msg.set_content(body_text)
+        with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=10) as server:
+            server.starttls()
+            server.login(settings.smtp_user, settings.smtp_pass)
+            server.send_message(msg)
+        return True
+    except Exception as exc:
+        logger.warning("SMTP email delivery failed (falling back to in-app code): %s", exc)
+        return False
+
+
+@router.post("/signup", status_code=status.HTTP_201_CREATED)
+@limiter.limit("15/minute")
+async def signup(
+    request: Request,
+    body: SignupRequest,
+    actor: dict = Depends(get_actor_context),
+    repo: BriefRepository = Depends(get_repository),
+):
+    del actor
+    reg = repo.register_user(body.full_name, body.email, body.password)
+    code = reg["verification_code"]
+    emailed = _try_send_otp_email(
+        body.email,
+        "Verify your BriefReady X account",
+        f"Your BriefReady X verification code is: {code}\n\nThis code expires in {reg['expires_in_minutes']} minutes.",
+    )
+    resp = {
+        "user": reg["user"],
+        "requires_verification": True,
+        "expires_in_minutes": reg["expires_in_minutes"],
+        "delivery_mode": "email" if emailed else "in_app",
+        "message": (
+            f"Verification code sent to {body.email}."
+            if emailed
+            else f"Enter the 6-digit verification code below to activate {body.email}."
+        ),
+    }
+    if not emailed:
+        resp["verification_code"] = code
+    return resp
+
+
+@router.post("/verify-email")
+@limiter.limit("20/minute")
+async def verify_email(
+    request: Request,
+    body: VerifyEmailRequest,
+    actor: dict = Depends(get_actor_context),
+    repo: BriefRepository = Depends(get_repository),
+):
+    res = repo.verify_user_email(body.email, body.code, actor["session_id"])
+    return {
+        "verified": True,
+        "user": res["user"],
+        "access_token": res["access_token"],
+        "message": "Email verified successfully. Welcome to BriefReady X!",
+    }
+
+
+@router.post("/resend-code")
+@limiter.limit("10/minute")
+async def resend_verification_code(
+    request: Request,
+    body: ResendCodeRequest,
+    repo: BriefRepository = Depends(get_repository),
+):
+    res = repo.resend_verification_code(body.email)
+    code = res["verification_code"]
+    emailed = _try_send_otp_email(
+        body.email,
+        "New BriefReady X verification code",
+        f"Your new BriefReady X verification code is: {code}\n\nExpires in {res['expires_in_minutes']} minutes.",
+    )
+    payload = {
+        "user": res["user"],
+        "expires_in_minutes": res["expires_in_minutes"],
+        "delivery_mode": "email" if emailed else "in_app",
+        "message": (
+            f"A new verification code was sent to {body.email}."
+            if emailed
+            else f"New 6-digit verification code generated for {body.email}."
+        ),
+    }
+    if not emailed:
+        payload["verification_code"] = code
+    return payload
+
+
+@router.post("/login")
+@limiter.limit("20/minute")
+async def login(
+    request: Request,
+    body: LoginRequest,
+    actor: dict = Depends(get_actor_context),
+    repo: BriefRepository = Depends(get_repository),
+):
+    res = repo.authenticate_user(body.email, body.password, actor["session_id"])
+    return {
+        "user": res["user"],
+        "access_token": res["access_token"],
+        "message": f"Welcome back, {res['user'].get('full_name') or res['user']['email']}!",
+    }
+
+
+@router.post("/forgot-password")
+@limiter.limit("10/minute")
+async def forgot_password(
+    request: Request,
+    body: ForgotPasswordRequest,
+    repo: BriefRepository = Depends(get_repository),
+):
+    res = repo.request_password_reset(body.email)
+    code = res["reset_code"]
+    emailed = _try_send_otp_email(
+        body.email,
+        "BriefReady X password reset verification code",
+        f"Your BriefReady X password reset code is: {code}\n\nExpires in {res['expires_in_minutes']} minutes.",
+    )
+    payload = {
+        "email": res["email"],
+        "expires_in_minutes": res["expires_in_minutes"],
+        "delivery_mode": "email" if emailed else "in_app",
+        "message": (
+            f"Password reset verification code sent to {body.email}."
+            if emailed
+            else f"Enter the 6-digit reset verification code for {body.email}."
+        ),
+    }
+    if not emailed:
+        payload["reset_code"] = code
+    return payload
+
+
+@router.post("/reset-password")
+@limiter.limit("15/minute")
+async def reset_password(
+    request: Request,
+    body: ResetPasswordRequest,
+    repo: BriefRepository = Depends(get_repository),
+):
+    res = repo.confirm_password_reset(body.email, body.code, body.new_password)
+    return {
+        "reset": True,
+        "user": res["user"],
+        "message": "Password updated successfully. You can now sign in.",
+    }
+
+
+@router.get("/me")
+async def get_current_user(
+    actor: dict = Depends(get_actor_context),
+    repo: BriefRepository = Depends(get_repository),
+):
+    uid = actor.get("user_id")
+    if not uid:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated.")
+    user = repo.get_user_by_id(uid)
+    if not user:
+        return {
+            "user": {
+                "id": uid,
+                "email": actor.get("user_email") or "",
+                "full_name": "",
+                "email_verified": True,
+            }
+        }
+    return {"user": user}

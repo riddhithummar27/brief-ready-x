@@ -1,6 +1,16 @@
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
 
 const SESSION_STORAGE_KEY = "briefready_x_session_id";
+const AUTH_TOKEN_KEY = "briefready_x_auth_token";
+const AUTH_USER_KEY = "briefready_x_auth_user";
+
+export interface AuthUser {
+  id: string;
+  full_name: string;
+  email: string;
+  email_verified: boolean;
+  created_at?: string;
+}
 
 export function getOrCreateSessionId(): string {
   if (typeof window === "undefined") return "ssr-anon-session";
@@ -14,6 +24,36 @@ export function getOrCreateSessionId(): string {
     window.localStorage.setItem(SESSION_STORAGE_KEY, existing);
   }
   return existing;
+}
+
+export function setAuthSession(token: string, user: AuthUser): void {
+  if (typeof window === "undefined") return;
+  window.localStorage.setItem(AUTH_TOKEN_KEY, token);
+  window.localStorage.setItem(AUTH_USER_KEY, JSON.stringify(user));
+  window.dispatchEvent(new Event("brx-auth-changed"));
+}
+
+export function getStoredAuthToken(): string | null {
+  if (typeof window === "undefined") return null;
+  return window.localStorage.getItem(AUTH_TOKEN_KEY);
+}
+
+export function getStoredAuthUser(): AuthUser | null {
+  if (typeof window === "undefined") return null;
+  const raw = window.localStorage.getItem(AUTH_USER_KEY);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as AuthUser;
+  } catch {
+    return null;
+  }
+}
+
+export function clearAuthSession(): void {
+  if (typeof window === "undefined") return;
+  window.localStorage.removeItem(AUTH_TOKEN_KEY);
+  window.localStorage.removeItem(AUTH_USER_KEY);
+  window.dispatchEvent(new Event("brx-auth-changed"));
 }
 
 let _supabase: SupabaseClient | null = null;
@@ -32,6 +72,10 @@ export function getSupabaseClient(): SupabaseClient | null {
 }
 
 export async function getAuthHeader(): Promise<Record<string, string>> {
+  const nativeToken = getStoredAuthToken();
+  if (nativeToken) {
+    return { Authorization: `Bearer ${nativeToken}` };
+  }
   const client = getSupabaseClient();
   if (!client) return {};
   const { data } = await client.auth.getSession();

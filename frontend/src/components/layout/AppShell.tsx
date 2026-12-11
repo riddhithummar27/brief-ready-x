@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
@@ -10,6 +10,8 @@ import {
   FolderOpen,
   HelpCircle,
   LayoutDashboard,
+  LogIn,
+  LogOut,
   Menu,
   Moon,
   Settings,
@@ -17,10 +19,12 @@ import {
   Shield,
   SlidersHorizontal,
   Sun,
+  UserCheck,
   X,
 } from "lucide-react";
 import { BriefReadyLogo } from "@/components/brand/BriefReadyLogo";
 import { api } from "@/lib/api";
+import { AuthUser, clearAuthSession, getStoredAuthUser } from "@/lib/session";
 import { useBriefStore } from "@/store/useBriefStore";
 import { cn } from "@/components/ui/primitives";
 
@@ -39,6 +43,18 @@ export function AppShell({
   actions?: React.ReactNode;
 }) {
   const pathname = usePathname();
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+
+  useEffect(() => {
+    const sync = () => setAuthUser(getStoredAuthUser());
+    sync();
+    window.addEventListener("brx-auth-changed", sync);
+    window.addEventListener("storage", sync);
+    return () => {
+      window.removeEventListener("brx-auth-changed", sync);
+      window.removeEventListener("storage", sync);
+    };
+  }, []);
   const {
     activeProjectId,
     darkMode,
@@ -176,15 +192,45 @@ export function AppShell({
       </div>
 
       <div className="pt-6 border-t border-[#E2E6F0] dark:border-[#232F4F] flex flex-col gap-2.5">
-        <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[#F1F4FA] dark:bg-[#1D2A4A] border border-[#E2E6F0] dark:border-[#3A4667]">
-          <span className="w-2 h-2 rounded-full bg-[#20A779] shrink-0" />
-          <span className="text-xs font-semibold text-[#172443] dark:text-white truncate">
-            Session Workspace Active
-          </span>
-        </div>
-        <p className="text-xs text-[#555F72] dark:text-[#A1ABC2] leading-relaxed">
-          Public workspace active without sign-in.
-        </p>
+        {authUser ? (
+          <div className="rounded-lg bg-[#E6F7F1] dark:bg-[#1D2A4A] border border-[#20A779]/40 px-3 py-2 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-[#006C4C] dark:text-[#20A779] flex items-center gap-1 truncate">
+                <UserCheck className="w-3.5 h-3.5 shrink-0" />
+                {authUser.full_name || authUser.email}
+              </p>
+              <p className="text-[10px] text-[#555F72] dark:text-[#A1ABC2] truncate">
+                Verified Account
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => clearAuthSession()}
+              title="Sign Out"
+              aria-label="Sign Out"
+              className="p-1 rounded hover:bg-white/60 text-[#AA3240]"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 gap-1.5">
+            <Link
+              href="/login"
+              onClick={onNavigate}
+              className="h-8 rounded-lg border border-[#C4C5D8] dark:border-[#3A4667] bg-white dark:bg-[#1D2A4A] hover:bg-[#EAF0FF] text-[#172443] dark:text-white text-xs font-semibold flex items-center justify-center gap-1"
+            >
+              <LogIn className="w-3.5 h-3.5 text-[#315EF5]" /> Login
+            </Link>
+            <Link
+              href="/signup"
+              onClick={onNavigate}
+              className="h-8 rounded-lg bg-[#315EF5] hover:bg-[#244CE0] text-white text-xs font-semibold flex items-center justify-center"
+            >
+              Sign Up
+            </Link>
+          </div>
+        )}
         <button
           type="button"
           onClick={() => {

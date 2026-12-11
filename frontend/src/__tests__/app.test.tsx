@@ -225,6 +225,28 @@ vi.mock("@/lib/api", () => ({
       },
     }),
     createQuestion: vi.fn().mockResolvedValue({ question: { id: "q-new" } }),
+    signup: vi.fn().mockResolvedValue({
+      user: { id: "u-1", full_name: "Alex Rivera", email: "alex@example.com", email_verified: false },
+      requires_verification: true,
+      expires_in_minutes: 15,
+      delivery_mode: "in_app",
+      message: "Enter the 6-digit verification code below.",
+      verification_code: "654321",
+    }),
+    verifyEmail: vi.fn().mockResolvedValue({
+      verified: true,
+      user: { id: "u-1", full_name: "Alex Rivera", email: "alex@example.com", email_verified: true },
+      access_token: "brx_tok.mock.sig",
+      message: "Email verified successfully.",
+    }),
+    login: vi.fn().mockResolvedValue({
+      user: { id: "u-1", full_name: "Alex Rivera", email: "alex@example.com", email_verified: true },
+      access_token: "brx_tok.mock.sig",
+      message: "Welcome back!",
+    }),
+    getCurrentUser: vi.fn().mockResolvedValue({
+      user: { id: "u-1", full_name: "Alex Rivera", email: "alex@example.com", email_verified: true },
+    }),
   },
 }));
 
@@ -235,6 +257,7 @@ import DeliverablesPage from "@/app/projects/[id]/deliverables/page";
 import ExportCenterPage from "@/app/projects/[id]/export/page";
 import ImpactPreviewPage from "@/app/projects/[id]/impact/page";
 import PublicClarificationPage from "@/app/clarify/[token]/page";
+import SignUpPage from "@/app/signup/page";
 import { FloatingAssistant } from "@/components/chat/FloatingAssistant";
 import { api } from "@/lib/api";
 
@@ -370,6 +393,35 @@ describe("BriefReady X Frontend Flows", () => {
     fireEvent.click(screen.getByRole("button", { name: /Add Question/i }));
     await waitFor(() => {
       expect(api.createQuestion).toHaveBeenCalled();
+    });
+  });
+
+  it("handles signup, 6-digit verification, and login flow", async () => {
+    renderWithQuery(<SignUpPage />);
+    fireEvent.change(screen.getByLabelText(/Full Name/i), { target: { value: "Alex Rivera" } });
+    fireEvent.change(screen.getByLabelText(/Email Address/i), { target: { value: "alex@example.com" } });
+    fireEvent.change(screen.getByLabelText(/^Password$/i), { target: { value: "Password123" } });
+    fireEvent.change(screen.getByLabelText(/Confirm Password/i), { target: { value: "Password123" } });
+    fireEvent.click(screen.getByRole("button", { name: /Sign Up & Send Verification Code/i }));
+
+    await waitFor(() => {
+      expect(api.signup).toHaveBeenCalledWith({
+        full_name: "Alex Rivera",
+        email: "alex@example.com",
+        password: "Password123",
+      });
+      expect(screen.getByText(/654321/)).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText(/6-Digit Verification Code/i), { target: { value: "654321" } });
+    fireEvent.click(screen.getByRole("button", { name: /Verify & Continue/i }));
+
+    await waitFor(() => {
+      expect(api.verifyEmail).toHaveBeenCalledWith({
+        email: "alex@example.com",
+        code: "654321",
+      });
+      expect(pushMock).toHaveBeenCalledWith("/dashboard");
     });
   });
 });

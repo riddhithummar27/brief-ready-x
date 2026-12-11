@@ -5,8 +5,10 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import json
 import re
 import secrets
+import time
 from typing import Optional
 
 from fastapi import Header, HTTPException, Request, status
@@ -104,32 +106,108 @@ async def get_actor_context(
 
     if authorization and authorization.lower().startswith("bearer "):
         token = authorization.split(" ", 1)[1].strip()
-        settings = get_settings()
-        if token and settings.is_supabase_configured:
-            try:
-                import httpx
+        if token.startswith("brx_tok."):
+            claims = verify_access_token(token)
+            if claims:
+                user_id = claims.get("sub")
+                user_email = claims.get("email")
+        else:
+            settings = get_settings()
+            if token and settings.is_supabase_configured:
+                try:
+                    import httpx
 
-                async with httpx.AsyncClient(timeout=5.0) as client:
-                    resp = await client.get(
-                        f"{settings.supabase_url}/auth/v1/user",
-                        headers={
-                            "apikey": settings.supabase_anon_key or settings.supabase_service_role_key,
-                            "Authorization": f"Bearer {token}",
-                        },
-                    )
-                if resp.status_code == 200:
-                    data = resp.json()
-                    user_id = data.get("id")
-                    user_email = data.get("email")
-            except Exception:
-                # Fall back cleanly to anonymous session only if token check fails transiently
-                pass
+                    async with httpx.AsyncClient(timeout=5.0) as client:
+                        resp = await client.get(
+                            f"{settings.supabase_url}/auth/v1/user",
+                            headers={
+                                "apikey": settings.supabase_anon_key or settings.supabase_service_role_key,
+                                "Authorization": f"Bearer {token}",
+                            },
+                        )
+                    if resp.status_code == 200:
+                        data = resp.json()
+                        user_id = data.get("id")
+                        user_email = data.get("email")
+                except Exception:
+                    # Fall back cleanly to anonymous session only if token check fails transiently
+                    pass
 
     return {
         "session_id": session_id,
         "user_id": user_id,
         "user_email": user_email,
     }
+
+
+def hash_password(password: str) -> str:
+    """Hash a user password using PBKDF2-HMAC-SHA256 with a random 16-byte salt."""
+    salt = secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 120_000).hex()
+    return f"{salt}${digest}"
+
+
+def verify_password(password: str, stored_hash: str) -> bool:
+    """Verify a password against its stored salted PBKDF2 hash."""
+    if not stored_hash or "$" not in stored_hash:
+        return False
+    salt, expected_digest = stored_hash.split("$", 1)
+    actual_digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 120_000).hex()
+    return hmac.compare_digest(actual_digest, expected_digest)
+
+
+def hash_verification_code(purpose: str, email: str, code: str) -> str:
+    """Return an HMAC-SHA256 hash of a short-lived verification code."""
+    settings = get_settings()
+    msg = f"{purpose}:{email.strip().lower()}:{code.strip()}".encode("utf-8")
+    return hmac.new(settings.session_secret.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+
+
+def create_access_token(user_id: str, email: str, full_name: str = "", ttl_seconds: int = 7 * 24 * 3600) -> str:
+    """Issue a signed native BriefReady X bearer token valid for ttl_seconds."""
+    settings = get_settings()
+    payload = {
+        "sub": user_id,
+        "email": email,
+        "name": full_name,
+        "exp": int(time.time()) + ttl_seconds,
+    }
+    raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    encoded = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+    sig = hmac.new(
+        settings.session_secret.encode("utf-8"),
+        f"brx_tok.{encoded}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()[:24]
+    return f"brx_tok.{encoded}.{sig}"
+
+
+def verify_access_token(token: str) -> Optional[dict]:
+    """Verify a native BriefReady X bearer token and return claims or None."""
+    if not token or not token.startswith("brx_tok."):
+        return None
+    parts = token.split(".")
+    if len(parts) != 3:
+        return None
+    _, encoded, sig = parts
+    settings = get_settings()
+    expected = hmac.new(
+        settings.session_secret.encode("utf-8"),
+        f"brx_tok.{encoded}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()[:24]
+    if not hmac.compare_digest(sig, expected):
+        return None
+    padding = "=" * (-len(encoded) % 4)
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(encoded + padding).decode("utf-8"))
+        if int(payload.get("exp", 0)) < int(time.time()):
+            return None
+        if not payload.get("sub") or not payload.get("email"):
+            return None
+        return payload
+    except Exception:
+        return None
 
 
 def create_clarification_share_token(project_id: str) -> str:

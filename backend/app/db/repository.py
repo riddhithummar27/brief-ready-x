@@ -5,15 +5,22 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import secrets
 import sqlite3
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException, status
 
 from app.core.config import get_settings
+from app.core.security import (
+    create_access_token,
+    hash_password,
+    hash_verification_code,
+    verify_password,
+)
 from app.schemas.analysis import (
     BriefSection,
     CompletenessReport,
@@ -241,6 +248,19 @@ class BriefRepository:
                     severity TEXT DEFAULT 'info',
                     is_read INTEGER DEFAULT 0,
                     created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS users (
+                    id TEXT PRIMARY KEY,
+                    full_name TEXT DEFAULT '',
+                    email TEXT UNIQUE NOT NULL,
+                    password_hash TEXT NOT NULL,
+                    email_verified INTEGER DEFAULT 0,
+                    verification_code_hash TEXT DEFAULT '',
+                    verification_expires_at TEXT DEFAULT '',
+                    reset_code_hash TEXT DEFAULT '',
+                    reset_expires_at TEXT DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
                 );
                 """
             )
@@ -1792,6 +1812,224 @@ class BriefRepository:
         else:
             with self._conn() as conn:
                 conn.execute("UPDATE chat_messages SET action_applied = 1 WHERE id = ?", (message_id,))
+
+    # ---- Native Auth & Verification ----
+
+    def _public_user_dict(self, row: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "id": row["id"],
+            "full_name": row.get("full_name") or "",
+            "email": row["email"],
+            "email_verified": bool(row.get("email_verified")),
+            "created_at": row.get("created_at", ""),
+        }
+
+    def _bind_session_projects_to_user(self, conn: sqlite3.Connection, session_id: str, user_id: str) -> None:
+        if not session_id or not user_id:
+            return
+        conn.execute(
+            "UPDATE projects SET user_id = ? WHERE owner_session_id = ? AND (user_id IS NULL OR user_id = '')",
+            (user_id, session_id),
+        )
+
+    def register_user(self, full_name: str, email: str, password: str) -> Dict[str, Any]:
+        if self.use_supabase:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Supabase mode is enabled; sign up via Supabase Auth.",
+            )
+        norm_email = email.strip().lower()
+        clean_name = full_name.strip()
+        code = f"{secrets.randbelow(900000) + 100000}"
+        code_hash = hash_verification_code("verify", norm_email, code)
+        expires_at = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()
+        now = _utc_now()
+        pw_hash = hash_password(password)
+
+        with self._conn() as conn:
+            existing = conn.execute("SELECT * FROM users WHERE email = ?", (norm_email,)).fetchone()
+            if existing:
+                ex = dict(existing)
+                if ex.get("email_verified"):
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="An account with this email already exists. Please sign in.",
+                    )
+                conn.execute(
+                    """UPDATE users
+                       SET full_name = ?, password_hash = ?, verification_code_hash = ?,
+                           verification_expires_at = ?, updated_at = ?
+                       WHERE id = ?""",
+                    (clean_name or ex.get("full_name", ""), pw_hash, code_hash, expires_at, now, ex["id"]),
+                )
+                row = dict(conn.execute("SELECT * FROM users WHERE id = ?", (ex["id"],)).fetchone())
+            else:
+                uid = _new_uuid()
+                conn.execute(
+                    """INSERT INTO users
+                       (id, full_name, email, password_hash, email_verified, verification_code_hash,
+                        verification_expires_at, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)""",
+                    (uid, clean_name, norm_email, pw_hash, code_hash, expires_at, now, now),
+                )
+                row = dict(conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone())
+
+        return {
+            "user": self._public_user_dict(row),
+            "verification_code": code,
+            "expires_in_minutes": 15,
+        }
+
+    def resend_verification_code(self, email: str) -> Dict[str, Any]:
+        if self.use_supabase:
+            raise HTTPException(status_code=400, detail="Use Supabase verification flow.")
+        norm_email = email.strip().lower()
+        with self._conn() as conn:
+            existing = conn.execute("SELECT * FROM users WHERE email = ?", (norm_email,)).fetchone()
+            if not existing:
+                raise HTTPException(status_code=404, detail="No account found for this email.")
+            ex = dict(existing)
+            if ex.get("email_verified"):
+                raise HTTPException(status_code=400, detail="This email is already verified. Please sign in.")
+            code = f"{secrets.randbelow(900000) + 100000}"
+            code_hash = hash_verification_code("verify", norm_email, code)
+            expires_at = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()
+            conn.execute(
+                """UPDATE users SET verification_code_hash = ?, verification_expires_at = ?, updated_at = ?
+                   WHERE id = ?""",
+                (code_hash, expires_at, _utc_now(), ex["id"]),
+            )
+            return {
+                "user": self._public_user_dict(ex),
+                "verification_code": code,
+                "expires_in_minutes": 15,
+            }
+
+    def verify_user_email(self, email: str, code: str, session_id: str) -> Dict[str, Any]:
+        if self.use_supabase:
+            raise HTTPException(status_code=400, detail="Use Supabase verification flow.")
+        norm_email = email.strip().lower()
+        clean_code = "".join(ch for ch in code.strip() if ch.isdigit())
+        if len(clean_code) != 6:
+            raise HTTPException(status_code=400, detail="Please enter the 6-digit verification code.")
+
+        with self._conn() as conn:
+            existing = conn.execute("SELECT * FROM users WHERE email = ?", (norm_email,)).fetchone()
+            if not existing:
+                raise HTTPException(status_code=404, detail="No account found for this email.")
+            ex = dict(existing)
+            if ex.get("email_verified"):
+                self._bind_session_projects_to_user(conn, session_id, ex["id"])
+                token = create_access_token(ex["id"], ex["email"], ex.get("full_name") or "")
+                return {"user": self._public_user_dict(ex), "access_token": token}
+
+            expires_raw = ex.get("verification_expires_at") or ""
+            try:
+                expires_dt = datetime.fromisoformat(expires_raw)
+            except ValueError:
+                expires_dt = datetime.min.replace(tzinfo=timezone.utc)
+            if datetime.now(timezone.utc) > expires_dt:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Verification code has expired. Please request a new code.",
+                )
+
+            expected_hash = ex.get("verification_code_hash") or ""
+            actual_hash = hash_verification_code("verify", norm_email, clean_code)
+            if not expected_hash or actual_hash != expected_hash:
+                raise HTTPException(status_code=400, detail="Invalid verification code.")
+
+            conn.execute(
+                """UPDATE users
+                   SET email_verified = 1, verification_code_hash = '', verification_expires_at = '', updated_at = ?
+                   WHERE id = ?""",
+                (_utc_now(), ex["id"]),
+            )
+            self._bind_session_projects_to_user(conn, session_id, ex["id"])
+            updated = dict(conn.execute("SELECT * FROM users WHERE id = ?", (ex["id"],)).fetchone())
+
+        token = create_access_token(updated["id"], updated["email"], updated.get("full_name") or "")
+        return {"user": self._public_user_dict(updated), "access_token": token}
+
+    def authenticate_user(self, email: str, password: str, session_id: str) -> Dict[str, Any]:
+        if self.use_supabase:
+            raise HTTPException(status_code=400, detail="Use Supabase login flow.")
+        norm_email = email.strip().lower()
+        with self._conn() as conn:
+            existing = conn.execute("SELECT * FROM users WHERE email = ?", (norm_email,)).fetchone()
+            if not existing:
+                raise HTTPException(status_code=401, detail="Invalid email or password.")
+            ex = dict(existing)
+            if not verify_password(password, ex.get("password_hash") or ""):
+                raise HTTPException(status_code=401, detail="Invalid email or password.")
+            if not ex.get("email_verified"):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Email not verified. Please enter your 6-digit verification code first.",
+                )
+            self._bind_session_projects_to_user(conn, session_id, ex["id"])
+
+        token = create_access_token(ex["id"], ex["email"], ex.get("full_name") or "")
+        return {"user": self._public_user_dict(ex), "access_token": token}
+
+    def request_password_reset(self, email: str) -> Dict[str, Any]:
+        if self.use_supabase:
+            raise HTTPException(status_code=400, detail="Use Supabase password reset flow.")
+        norm_email = email.strip().lower()
+        with self._conn() as conn:
+            existing = conn.execute("SELECT * FROM users WHERE email = ?", (norm_email,)).fetchone()
+            if not existing:
+                raise HTTPException(status_code=404, detail="No account found for this email.")
+            ex = dict(existing)
+            code = f"{secrets.randbelow(900000) + 100000}"
+            code_hash = hash_verification_code("reset", norm_email, code)
+            expires_at = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()
+            conn.execute(
+                "UPDATE users SET reset_code_hash = ?, reset_expires_at = ?, updated_at = ? WHERE id = ?",
+                (code_hash, expires_at, _utc_now(), ex["id"]),
+            )
+            return {"email": norm_email, "reset_code": code, "expires_in_minutes": 15}
+
+    def confirm_password_reset(self, email: str, code: str, new_password: str) -> Dict[str, Any]:
+        if self.use_supabase:
+            raise HTTPException(status_code=400, detail="Use Supabase password reset flow.")
+        norm_email = email.strip().lower()
+        clean_code = "".join(ch for ch in code.strip() if ch.isdigit())
+        if len(clean_code) != 6:
+            raise HTTPException(status_code=400, detail="Please enter the 6-digit reset verification code.")
+        with self._conn() as conn:
+            existing = conn.execute("SELECT * FROM users WHERE email = ?", (norm_email,)).fetchone()
+            if not existing:
+                raise HTTPException(status_code=404, detail="No account found for this email.")
+            ex = dict(existing)
+            expires_raw = ex.get("reset_expires_at") or ""
+            try:
+                expires_dt = datetime.fromisoformat(expires_raw)
+            except ValueError:
+                expires_dt = datetime.min.replace(tzinfo=timezone.utc)
+            if datetime.now(timezone.utc) > expires_dt:
+                raise HTTPException(status_code=400, detail="Reset code expired. Request a new one.")
+
+            expected_hash = ex.get("reset_code_hash") or ""
+            actual_hash = hash_verification_code("reset", norm_email, clean_code)
+            if not expected_hash or actual_hash != expected_hash:
+                raise HTTPException(status_code=400, detail="Invalid password reset code.")
+
+            conn.execute(
+                """UPDATE users
+                   SET password_hash = ?, email_verified = 1, reset_code_hash = '', reset_expires_at = '', updated_at = ?
+                   WHERE id = ?""",
+                (hash_password(new_password), _utc_now(), ex["id"]),
+            )
+            updated = dict(conn.execute("SELECT * FROM users WHERE id = ?", (ex["id"],)).fetchone())
+        return {"user": self._public_user_dict(updated)}
+
+    def get_user_by_id(self, user_id: str) -> Optional[Dict[str, Any]]:
+        if self.use_supabase or not user_id:
+            return None
+        with self._conn() as conn:
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+            return self._public_user_dict(dict(row)) if row else None
 
 
 _repo_instance: Optional[BriefRepository] = None

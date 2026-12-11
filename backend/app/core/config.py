@@ -46,6 +46,13 @@ class Settings(BaseSettings):
     # Local fallback SQLite path when Supabase is not configured
     local_db_path: str = "data/briefready.db"
 
+    # Optional SMTP settings for sending verification emails
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_pass: str = ""
+    smtp_from: str = "noreply@briefready.app"
+
     model_config = SettingsConfigDict(
         env_file=str(BACKEND_ROOT / ".env"),
         env_file_encoding="utf-8",
@@ -76,6 +83,10 @@ class Settings(BaseSettings):
     @property
     def is_ai_configured(self) -> bool:
         return self.is_groq_configured or self.is_gemini_configured
+
+    @property
+    def is_smtp_configured(self) -> bool:
+        return bool((self.smtp_host or "").strip() and (self.smtp_user or "").strip() and (self.smtp_pass or "").strip())
 
     @property
     def is_supabase_configured(self) -> bool:

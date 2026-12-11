@@ -1,4 +1,4 @@
-import { getAuthHeader, getOrCreateSessionId } from "./session";
+import { AuthUser, getAuthHeader, getOrCreateSessionId } from "./session";
 import type {
   BriefSection,
   BriefVersionRecord,
@@ -324,6 +324,76 @@ export const api = {
         ...(targetRequirementCode ? { target_requirement_code: targetRequirementCode } : {}),
       }),
     }),
+
+  signup: (body: { full_name: string; email: string; password: string }) =>
+    request<{
+      user: AuthUser;
+      requires_verification: boolean;
+      expires_in_minutes: number;
+      delivery_mode: "email" | "in_app";
+      message: string;
+      verification_code?: string;
+    }>("/api/auth/signup", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  verifyEmail: (body: { email: string; code: string }) =>
+    request<{
+      verified: boolean;
+      user: AuthUser;
+      access_token: string;
+      message: string;
+    }>("/api/auth/verify-email", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  resendVerificationCode: (email: string) =>
+    request<{
+      user: AuthUser;
+      expires_in_minutes: number;
+      delivery_mode: "email" | "in_app";
+      message: string;
+      verification_code?: string;
+    }>("/api/auth/resend-code", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    }),
+
+  login: (body: { email: string; password: string }) =>
+    request<{
+      user: AuthUser;
+      access_token: string;
+      message: string;
+    }>("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  forgotPassword: (email: string) =>
+    request<{
+      email: string;
+      expires_in_minutes: number;
+      delivery_mode: "email" | "in_app";
+      message: string;
+      reset_code?: string;
+    }>("/api/auth/forgot-password", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    }),
+
+  resetPassword: (body: { email: string; code: string; new_password: string }) =>
+    request<{
+      reset: boolean;
+      user: AuthUser;
+      message: string;
+    }>("/api/auth/reset-password", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  getCurrentUser: () => request<{ user: AuthUser }>("/api/auth/me"),
 
   listNotifications: () => request<{ notifications: NotificationRecord[] }>("/api/notifications"),
 
