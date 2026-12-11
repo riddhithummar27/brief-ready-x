@@ -29,7 +29,7 @@ get_settings.cache_clear()
 
 from app.core.security import sanitize_text_input, wrap_untrusted_document
 from app.main import app
-from app.schemas.analysis import PriorityLevel, RequirementClassification
+from app.schemas.analysis import PriorityLevel, RequirementClassification, RequirementsBucket
 from app.services.analysis_pipeline import (
     _Stage2ClassifiedReq,
     _Stage5to7Output,
@@ -38,10 +38,12 @@ from app.services.analysis_pipeline import (
     build_agent_council_report,
     build_brief_sections,
     compute_completeness_report,
+    ensure_explicit_feature_extraction,
     ensure_missing_dimension_coverage,
     find_quote_offsets,
     normalize_generated_text,
     validate_evidence_stage3,
+    _build_measurable_acceptance_criteria,
 )
 from app.services.gemini_client import GeminiUnavailableError
 
@@ -1012,6 +1014,175 @@ def test_intelligence_audits_ambiguity_scopeshield_and_calibrated_scoring():
     assert len(conflict_bucket.contradictory) >= 1
     conflict_stage5 = augment_scopeshield_and_dependencies(conflict_bucket, conflict_text, "", _Stage5to7Output())
     assert any(rk.severity == "critical" and rk.related_requirement_code for rk in conflict_stage5.risks)
+
+
+def test_invalid_bearer_token_returns_401(client: TestClient):
+    res = client.get("/api/projects", headers={"Authorization": "Bearer invalid_tok_12345"})
+    assert res.status_code == 401
+    res_malformed = client.get("/api/projects", headers={"Authorization": "Basic abc"})
+    assert res_malformed.status_code == 401
+
+
+def test_upload_extension_and_magic_bytes_validation(client: TestClient):
+    headers = {"X-Session-Id": "session_sec_upload_test"}
+    # Disallowed .exe extension -> 400
+    bad_ext = client.post(
+        "/api/analyze",
+        headers=headers,
+        data={"project_name": "SecTestExe", "project_category": "Web"},
+        files={"file": ("malware.exe", b"MZ\x90\x00dummy", "application/octet-stream")},
+    )
+    assert bad_ext.status_code == 400
+
+    # Spoofed .pdf without %PDF magic bytes -> 400
+    spoof_pdf = client.post(
+        "/api/analyze",
+        headers=headers,
+        data={"project_name": "SecTestPdfSpoof", "project_category": "Web"},
+        files={"file": ("fake.pdf", b"NOT A REAL PDF FILE CONTENT", "application/pdf")},
+    )
+    assert spoof_pdf.status_code == 400
+
+
+def test_mediconnect_healthcare_domain_and_feature_completeness():
+    medi_text = (
+        "We want to build a healthcare platform called MediConnect that connects patients with doctors online.\n\n"
+        "Patients should be able to register, create their medical profiles, search for doctors, book appointments and consult doctors through video calls.\n\n"
+        "We want to support 10,000 patients daily. The platform should be extremely fast and should never experience downtime.\n\n"
+        "Doctors should be able to manage their availability, view patient history, prescribe medicines and upload medical reports.\n\n"
+        "Patients should receive appointment reminders through SMS, email and WhatsApp. They should also be able to cancel appointments and receive refunds.\n\n"
+        "We want to integrate an AI assistant that can analyze patient symptoms, suggest possible diseases and recommend medicines automatically. It should also answer medical questions 24/7.\n\n"
+        "The platform should support English, Hindi and Gujarati. We also want international patients to book consultations with Indian doctors.\n\n"
+        "All patient records must remain private. However, doctors should be able to access patient records whenever necessary.\n\n"
+        "We want to launch both a website and Android/iOS applications within 20 days.\n\n"
+        "Our total development budget is ₹75,000, including hosting and third-party integrations.\n\n"
+        "We want to accept payments through UPI, cards and international payment methods.\n\n"
+        "The platform should be compliant with all healthcare data protection regulations. We haven't decided which cloud provider or video consultation service to use.\n\n"
+        "We also want to integrate with hospitals and diagnostic laboratories in the future.\n\n"
+        "We expect the platform to handle 10,000 patients daily, but we don't know how many doctors will join initially.\n\n"
+        "We need complete security, analytics, admin dashboards, automated notifications and testing before launch."
+    )
+
+    # Simulate an incomplete LLM Stage 2 output that stopped after basic patient registration/video
+    partial_stage2 = [
+        _Stage2ClassifiedReq(
+            id="REQ-001",
+            title="Patient Registration & Profile",
+            description="Patients register and create medical profiles.",
+            requirement_type="functional",
+            classification=RequirementClassification.CONFIRMED,
+            exact_quotes=["Patients should be able to register, create their medical profiles"],
+            reasoning="Clear need.",
+            priority=PriorityLevel.CRITICAL,
+        ),
+        _Stage2ClassifiedReq(
+            id="REQ-002",
+            title="Video consultation",
+            description="Live video calls with doctors.",
+            requirement_type="functional",
+            classification=RequirementClassification.CONFIRMED,
+            exact_quotes=["consult doctors through video calls"],
+            reasoning="Clear need.",
+            priority=PriorityLevel.CRITICAL,
+        ),
+    ]
+
+    reqs = validate_evidence_stage3(partial_stage2, medi_text)
+    reqs = audit_stage2_classifications(reqs, medi_text)
+    reqs = ensure_explicit_feature_extraction(reqs, medi_text, "", "Healthcare")
+    reqs = ensure_missing_dimension_coverage(reqs, medi_text, "")
+
+    bucket = RequirementsBucket(
+        confirmed=[r for r in reqs if r.classification == RequirementClassification.CONFIRMED],
+        unclear=[r for r in reqs if r.classification == RequirementClassification.UNCLEAR],
+        missing=[r for r in reqs if r.classification == RequirementClassification.MISSING],
+        contradictory=[r for r in reqs if r.classification == RequirementClassification.CONTRADICTORY],
+    )
+
+    # 1. All explicitly requested features extracted into CONFIRMED
+    confirmed_blob = " | ".join(r.title.lower() + " " + r.description.lower() for r in bucket.confirmed)
+    for expected in (
+        "patient history",
+        "prescri",
+        "medical report",
+        "reminder",
+        "refund",
+        "ai assistant",
+        "multilingual",
+        "international",
+        "admin dashboard",
+        "analytics",
+        "testing",
+        "upi",
+    ):
+        assert expected in confirmed_blob, f"Missing confirmed feature: {expected}"
+
+    # 2. Separate confirmed AI feature vs unclear clinical safety controls
+    unclear_blob = " | ".join(r.title.lower() + " " + r.description.lower() for r in bucket.unclear)
+    assert "ai" in unclear_blob and ("clinical" in unclear_blob or "medical" in unclear_blob)
+
+    # 3. Healthcare intelligence present in missing decisions
+    missing_blob = " | ".join(r.title.lower() + " " + r.description.lower() for r in bucket.missing)
+    for hc_term in ("consent", "audit log", "break-glass", "hipaa", "doctor", "prescription safety"):
+        assert hc_term in missing_blob, f"Missing healthcare governance decision: {hc_term}"
+
+    # 4. ZERO e-commerce contamination anywhere across requirements, risks, dependencies, or questions
+    from app.schemas.analysis import ClientQuestionItem, DependencyItem, DependencyOrigin, DependencyType
+    contaminated_llm_output = _Stage5to7Output(
+        dependencies=[
+            DependencyItem(
+                source_node="Catalog, Inventory & Order Status APIs",
+                target_node="AI Chatbot Assistant",
+                dependency_type=DependencyType.INTEGRATION,
+                origin=DependencyOrigin.AI_INFERRED,
+                explanation="Product recommendations depend on catalog.",
+                is_blocker=False,
+            )
+        ],
+        client_questions=[
+            ClientQuestionItem(
+                question_text="Should this be built on Shopify or WooCommerce?",
+                reason="Commerce choice.",
+                priority=PriorityLevel.HIGH,
+            ),
+            ClientQuestionItem(
+                question_text="Do you want to support AI assistant?",
+                reason="Confirm AI.",
+                priority=PriorityLevel.MEDIUM,
+            ),
+        ],
+        acceptance_criteria={
+            "REQ-001": "Given patient profile updates, changes are saved securely. [Pending client confirmation]"
+        },
+    )
+    out5 = augment_scopeshield_and_dependencies(bucket, medi_text, "", contaminated_llm_output)
+
+    all_text = " ".join(
+        [r.title + " " + r.description + " " + r.clarification for r in bucket.missing + bucket.unclear + bucket.confirmed]
+        + [d.source_node + " " + d.target_node + " " + d.explanation for d in out5.dependencies]
+        + [q.question_text + " " + q.reason for q in out5.client_questions]
+        + [rk.name + " " + rk.reason + " " + rk.recommended_action for rk in out5.risks]
+    ).lower()
+    for banned in ("shopify", "woocommerce", "product catalog", "inventory management", "cash on delivery", "cod "):
+        assert banned not in all_text, f"Domain contamination leaked: {banned}"
+
+    # 5. Healthcare domain dependencies generated
+    dep_blob = " | ".join(d.source_node.lower() + " -> " + d.target_node.lower() for d in out5.dependencies)
+    assert "video consultation sdk" in dep_blob
+    assert "messaging gateway" in dep_blob
+    assert "payment gateway" in dep_blob
+    assert "doctor credential verification" in dep_blob
+    assert "phi" in dep_blob
+
+    # 6. Redundant confirmation question filtered
+    assert not any("do you want to support ai assistant" in q.question_text.lower() for q in out5.client_questions)
+
+    # 7. Acceptance criteria reject generic 'saved securely' and false pending tags on confirmed items
+    ac1 = _build_measurable_acceptance_criteria(bucket.confirmed[0], out5.acceptance_criteria.get("REQ-001", ""))
+    assert "saved securely" not in ac1.lower()
+    assert "[pending client confirmation]" not in ac1.lower()
+
+
 
 
 

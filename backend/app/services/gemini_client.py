@@ -27,6 +27,7 @@ logger = logging.getLogger("briefready.llm")
 
 FALLBACK_GROQ_MODELS = (
     "openai/gpt-oss-120b",
+    "llama-3.3-70b-versatile",
     "openai/gpt-oss-20b",
 )
 
@@ -34,7 +35,7 @@ FALLBACK_GEMINI_MODELS = (
     "gemini-3.6-flash",
     "gemini-3.5-flash",
     "gemini-3.5-flash-lite",
-    "gemini-3.7-flash",
+    "gemini-2.5-flash",
 )
 
 VISION_GEMINI_MODELS = (

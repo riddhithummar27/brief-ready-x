@@ -104,34 +104,60 @@ async def get_actor_context(
     user_id: Optional[str] = None
     user_email: Optional[str] = None
 
-    if authorization and authorization.lower().startswith("bearer "):
+    if authorization:
+        if not authorization.lower().startswith("bearer "):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid authorization scheme. Expected Bearer token.",
+            )
         token = authorization.split(" ", 1)[1].strip()
+        if not token:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Empty authorization bearer token.",
+            )
         if token.startswith("brx_tok."):
             claims = verify_access_token(token)
-            if claims:
-                user_id = claims.get("sub")
-                user_email = claims.get("email")
+            if not claims:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Invalid or expired access token.",
+                )
+            user_id = claims.get("sub")
+            user_email = claims.get("email")
         else:
             settings = get_settings()
-            if token and settings.is_supabase_configured:
-                try:
-                    import httpx
+            if not settings.is_supabase_configured:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Invalid access token.",
+                )
+            try:
+                import httpx
 
-                    async with httpx.AsyncClient(timeout=5.0) as client:
-                        resp = await client.get(
-                            f"{settings.supabase_url}/auth/v1/user",
-                            headers={
-                                "apikey": settings.supabase_anon_key or settings.supabase_service_role_key,
-                                "Authorization": f"Bearer {token}",
-                            },
-                        )
-                    if resp.status_code == 200:
-                        data = resp.json()
-                        user_id = data.get("id")
-                        user_email = data.get("email")
-                except Exception:
-                    # Fall back cleanly to anonymous session only if token check fails transiently
-                    pass
+                async with httpx.AsyncClient(timeout=5.0) as client:
+                    resp = await client.get(
+                        f"{settings.supabase_url}/auth/v1/user",
+                        headers={
+                            "apikey": settings.supabase_anon_key or settings.supabase_service_role_key,
+                            "Authorization": f"Bearer {token}",
+                        },
+                    )
+                if resp.status_code != 200:
+                    raise HTTPException(
+                        status_code=status.HTTP_401_UNAUTHORIZED,
+                        detail="Invalid or expired Supabase bearer token.",
+                    )
+                data = resp.json()
+                user_id = data.get("id")
+                user_email = data.get("email")
+            except HTTPException:
+                raise
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Unable to verify bearer token.",
+                ) from exc
 
     return {
         "session_id": session_id,
