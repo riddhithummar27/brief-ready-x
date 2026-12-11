@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sys
 from functools import lru_cache
 from pathlib import Path
@@ -53,7 +54,14 @@ class Settings(BaseSettings):
 
     @property
     def cors_origins(self) -> List[str]:
-        return [origin.strip() for origin in self.allowed_origins.split(",") if origin.strip()]
+        origins = [origin.strip() for origin in self.allowed_origins.split(",") if origin.strip()]
+        for env_key in ("VERCEL_URL", "VERCEL_BRANCH_URL", "VERCEL_PROJECT_PRODUCTION_URL"):
+            host = (os.environ.get(env_key) or "").strip()
+            if host:
+                origin = host if host.startswith("http") else f"https://{host}"
+                if origin not in origins:
+                    origins.append(origin)
+        return origins
 
     @property
     def is_groq_configured(self) -> bool:

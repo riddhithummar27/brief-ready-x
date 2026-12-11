@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+from urllib.parse import urlparse
+
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response
 
@@ -101,8 +104,21 @@ async def export_project_brief(
     share_url = None
     if body.report_type == "clarification":
         token = create_clarification_share_token(project_id)
-        origin = (request.headers.get("origin") or "http://localhost:3000").rstrip("/")
-        share_url = f"{origin}/clarify/{token}"
+        origin = request.headers.get("origin")
+        if not origin:
+            referer = request.headers.get("referer")
+            if referer and "://" in referer:
+                parsed = urlparse(referer)
+                origin = f"{parsed.scheme}://{parsed.netloc}"
+            else:
+                forwarded_host = request.headers.get("x-forwarded-host") or request.headers.get("host")
+                forwarded_proto = request.headers.get("x-forwarded-proto") or request.url.scheme or "https"
+                if forwarded_host:
+                    origin = f"{forwarded_proto}://{forwarded_host}"
+                else:
+                    vercel_url = os.environ.get("VERCEL_PROJECT_PRODUCTION_URL") or os.environ.get("VERCEL_URL")
+                    origin = f"https://{vercel_url}" if vercel_url else "http://localhost:3000"
+        share_url = f"{origin.rstrip('/')}/clarify/{token}"
     file_bytes, media_type, filename = generate_export(
         detail,
         fmt=body.format.value,

@@ -13,7 +13,26 @@ import type {
   RiskRecord,
 } from "@/types/brief";
 
-const API_BASE = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/+$/, "");
+function resolveApiUrl(path: string): string {
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+
+  // Server runtime (Next.js SSR / Route Handlers / Server Actions):
+  // Read Vercel Service Binding (`BACKEND_INTERNAL_URL`) injected at runtime.
+  if (typeof window === "undefined") {
+    const boundOrConfigured =
+      process.env.BACKEND_INTERNAL_URL || process.env.NEXT_PUBLIC_API_URL;
+    if (boundOrConfigured) {
+      return new URL(normalizedPath, boundOrConfigured).toString();
+    }
+    return `http://localhost:8000${normalizedPath}`;
+  }
+
+  // Browser runtime:
+  // If NEXT_PUBLIC_API_URL is explicitly set (e.g. standalone local dev), use it.
+  // Under Vercel Services / single-origin deployment, use relative `/api/...` paths.
+  const publicBase = (process.env.NEXT_PUBLIC_API_URL || "").replace(/\/+$/, "");
+  return publicBase ? `${publicBase}${normalizedPath}` : normalizedPath;
+}
 
 export class ApiError extends Error {
   status: number;
@@ -37,7 +56,7 @@ async function buildHeaders(isFormData = false): Promise<Record<string, string>>
 
 async function request<T>(path: string, init: RequestInit = {}, isFormData = false): Promise<T> {
   const headers = await buildHeaders(isFormData);
-  const res = await fetch(`${API_BASE}${path}`, {
+  const res = await fetch(resolveApiUrl(path), {
     ...init,
     headers: {
       ...headers,
@@ -315,7 +334,7 @@ export const api = {
     reportType: "brief" | "clarification" | "checklist" | "risk" = "brief"
   ): Promise<{ blob: Blob; filename: string; textPreview?: string }> => {
     const headers = await buildHeaders(false);
-    const res = await fetch(`${API_BASE}/api/projects/${projectId}/export`, {
+    const res = await fetch(resolveApiUrl(`/api/projects/${projectId}/export`), {
       method: "POST",
       headers,
       body: JSON.stringify({

@@ -57,7 +57,10 @@ class BriefRepository:
         else:
             db_path = Path(settings.local_db_path)
             if not db_path.is_absolute():
-                db_path = Path(__file__).resolve().parents[2] / db_path
+                if os.environ.get("VERCEL"):
+                    db_path = Path("/tmp") / db_path.name
+                else:
+                    db_path = Path(__file__).resolve().parents[2] / db_path
             db_path.parent.mkdir(parents=True, exist_ok=True)
             self.sqlite_path = str(db_path)
             self._init_sqlite()
