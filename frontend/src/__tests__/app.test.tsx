@@ -5,8 +5,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 // Mock next/navigation
 const pushMock = vi.fn();
+const replaceMock = vi.fn();
+const routerMock = { push: pushMock, replace: replaceMock };
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: pushMock }),
+  useRouter: () => routerMock,
   usePathname: () => "/projects/demo-123",
 }));
 
@@ -260,6 +262,7 @@ import PublicClarificationPage from "@/app/clarify/[token]/page";
 import SignUpPage from "@/app/signup/page";
 import { FloatingAssistant } from "@/components/chat/FloatingAssistant";
 import { api } from "@/lib/api";
+import { clearAuthSession, setAuthSession } from "@/lib/session";
 
 function renderWithQuery(ui: React.ReactElement) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -269,6 +272,12 @@ function renderWithQuery(ui: React.ReactElement) {
 describe("BriefReady X Frontend Flows", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    setAuthSession("tok-test", {
+      id: "u-1",
+      full_name: "Alex Rivera",
+      email: "alex@example.com",
+      email_verified: true,
+    });
   });
 
   it("renders landing page with Workspace and Analyze links", async () => {
@@ -396,7 +405,17 @@ describe("BriefReady X Frontend Flows", () => {
     });
   });
 
+  it("redirects unauthenticated users from workspace routes to /login", async () => {
+    clearAuthSession();
+    renderWithQuery(<NewAnalysisPage />);
+    await waitFor(() => {
+      expect(replaceMock).toHaveBeenCalledWith("/login?next=%2Fprojects%2Fdemo-123");
+    });
+    expect(screen.queryByRole("button", { name: /Analyze Requirements/i })).not.toBeInTheDocument();
+  });
+
   it("handles signup, 6-digit verification, and login flow", async () => {
+    clearAuthSession();
     renderWithQuery(<SignUpPage />);
     fireEvent.change(screen.getByLabelText(/Full Name/i), { target: { value: "Alex Rivera" } });
     fireEvent.change(screen.getByLabelText(/Email Address/i), { target: { value: "alex@example.com" } });

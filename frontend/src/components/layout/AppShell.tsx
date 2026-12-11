@@ -1,8 +1,8 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import {
   Bot,
@@ -10,6 +10,7 @@ import {
   FolderOpen,
   HelpCircle,
   LayoutDashboard,
+  Loader2,
   LogIn,
   LogOut,
   Menu,
@@ -24,7 +25,12 @@ import {
 } from "lucide-react";
 import { BriefReadyLogo } from "@/components/brand/BriefReadyLogo";
 import { api } from "@/lib/api";
-import { AuthUser, clearAuthSession, getStoredAuthUser } from "@/lib/session";
+import {
+  AuthUser,
+  clearAuthSession,
+  getStoredAuthUser,
+  hasAuthenticatedSession,
+} from "@/lib/session";
 import { useBriefStore } from "@/store/useBriefStore";
 import { cn } from "@/components/ui/primitives";
 
@@ -42,11 +48,25 @@ export function AppShell({
   subtitle?: string;
   actions?: React.ReactNode;
 }) {
+  const router = useRouter();
+  const routerRef = useRef(router);
+  routerRef.current = router;
   const pathname = usePathname();
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [isAuthed, setIsAuthed] = useState(false);
 
   useEffect(() => {
-    const sync = () => setAuthUser(getStoredAuthUser());
+    const sync = () => {
+      const ok = hasAuthenticatedSession();
+      setIsAuthed(ok);
+      setAuthUser(getStoredAuthUser());
+      setAuthChecked(true);
+      if (!ok) {
+        const target = pathname && pathname !== "/" ? pathname : "/dashboard";
+        routerRef.current.replace(`/login?next=${encodeURIComponent(target)}`);
+      }
+    };
     sync();
     window.addEventListener("brx-auth-changed", sync);
     window.addEventListener("storage", sync);
@@ -54,7 +74,7 @@ export function AppShell({
       window.removeEventListener("brx-auth-changed", sync);
       window.removeEventListener("storage", sync);
     };
-  }, []);
+  }, [pathname]);
   const {
     activeProjectId,
     darkMode,
@@ -70,6 +90,7 @@ export function AppShell({
       typeof api?.listProjects === "function"
         ? api.listProjects()
         : Promise.resolve({ projects: [], session_id: "" }),
+    enabled: authChecked && isAuthed,
     staleTime: 30_000,
   });
 
@@ -244,6 +265,17 @@ export function AppShell({
       </div>
     </div>
   );
+
+  if (!authChecked || !isAuthed) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#F7F8FA] dark:bg-[#0F1629] text-[#555F72] dark:text-[#A1ABC2]">
+        <div className="flex items-center gap-2.5 text-sm font-medium">
+          <Loader2 className="w-4 h-4 animate-spin text-[#315EF5]" />
+          <span>Redirecting to login...</span>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen flex flex-col lg:flex-row bg-[#F7F8FA] dark:bg-[#0F1629] text-[#20283A] dark:text-[#F7F8FA]">

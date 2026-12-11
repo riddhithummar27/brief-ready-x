@@ -56,6 +56,10 @@ export function clearAuthSession(): void {
   window.dispatchEvent(new Event("brx-auth-changed"));
 }
 
+export function hasAuthenticatedSession(): boolean {
+  return Boolean(getStoredAuthToken() && getStoredAuthUser());
+}
+
 let _supabase: SupabaseClient | null = null;
 
 export function getSupabaseClient(): SupabaseClient | null {

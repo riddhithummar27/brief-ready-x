@@ -49,10 +49,21 @@ export function AuthPortal({ initialMode = "signin" }: { initialMode?: AuthMode 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const supabase = getSupabaseClient();
+  const [nextPath, setNextPath] = useState("/dashboard");
 
   useEffect(() => {
     setMode(initialMode);
   }, [initialMode]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const rawNext = new URLSearchParams(window.location.search).get("next");
+    if (rawNext && rawNext.startsWith("/") && !rawNext.startsWith("//")) {
+      setNextPath(rawNext);
+    } else {
+      setNextPath("/dashboard");
+    }
+  }, []);
 
   useEffect(() => {
     const cachedUser = getStoredAuthUser();
@@ -104,7 +115,7 @@ export function AuthPortal({ initialMode = "signin" }: { initialMode?: AuthMode 
         description: res.message,
         variant: "success",
       });
-      router.push("/dashboard");
+      router.push(nextPath);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Could not sign in.";
       setErrorMsg(msg);
@@ -169,7 +180,7 @@ export function AuthPortal({ initialMode = "signin" }: { initialMode?: AuthMode 
         description: res.message,
         variant: "success",
       });
-      router.push("/dashboard");
+      router.push(nextPath);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Verification failed.";
       setErrorMsg(msg);
@@ -284,7 +295,7 @@ export function AuthPortal({ initialMode = "signin" }: { initialMode?: AuthMode 
                 </p>
               </div>
               <div className="flex flex-wrap justify-center gap-2.5 pt-2">
-                <Link href="/dashboard">
+                <Link href={nextPath}>
                   <Button className="bg-[#315EF5] hover:bg-[#244CE0] text-white">
                     Open Workspace <ArrowRight className="w-4 h-4" />
                   </Button>
@@ -632,17 +643,7 @@ export function AuthPortal({ initialMode = "signin" }: { initialMode?: AuthMode 
                 </form>
               )}
 
-              <div className="pt-2 border-t border-[#E2E6F0] dark:border-[#232F4F] space-y-2.5">
-                <Link href="/dashboard" className="block">
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    className="w-full bg-[#172443] hover:bg-[#315EF5] text-white"
-                  >
-                    Continue to Workspace (Guest Mode) <ArrowRight className="w-4 h-4" />
-                  </Button>
-                </Link>
-              </div>
+
             </>
           )}
         </Card>

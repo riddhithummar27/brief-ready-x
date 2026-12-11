@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   ArrowRight,
@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { Button, cn } from "@/components/ui/primitives";
 import { api } from "@/lib/api";
+import { hasAuthenticatedSession } from "@/lib/session";
 import { useBriefStore } from "@/store/useBriefStore";
 import type { ChatMessageRecord, ProposedAction } from "@/types/brief";
 
@@ -124,6 +125,7 @@ function FormattedAssistantText({ content }: { content: string }) {
 
 export function FloatingAssistant({ embedded = false }: { embedded?: boolean }) {
   const pathname = usePathname();
+  const router = useRouter();
   const queryClient = useQueryClient();
   const { activeProjectId, setActiveProjectId, chatOpen, setChatOpen, pushToast } = useBriefStore();
 
@@ -712,14 +714,29 @@ export function FloatingAssistant({ embedded = false }: { embedded?: boolean }) 
 
   if (embedded) return panelContent;
 
+  if (
+    pathname?.startsWith("/login") ||
+    pathname?.startsWith("/signup") ||
+    pathname?.startsWith("/auth") ||
+    pathname?.startsWith("/clarify")
+  ) {
+    return null;
+  }
+
   return (
     <div className="fixed bottom-5 right-5 z-50">
-      {chatOpen ? (
+      {chatOpen && hasAuthenticatedSession() ? (
         panelContent
       ) : (
         <button
           type="button"
-          onClick={() => setChatOpen(true)}
+          onClick={() => {
+            if (!hasAuthenticatedSession()) {
+              router.push("/login?next=/assistant");
+              return;
+            }
+            setChatOpen(true);
+          }}
           aria-label="Open BriefReady Assistant"
           className="group flex items-center gap-2.5 rounded-full bg-[#172443] hover:bg-[#315EF5] text-white pl-4 pr-5 py-3 shadow-glow border border-white/15 transition-all hover:scale-[1.02]"
         >

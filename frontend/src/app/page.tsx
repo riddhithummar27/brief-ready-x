@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { BriefReadyLogo } from "@/components/brand/BriefReadyLogo";
 import { api } from "@/lib/api";
+import { hasAuthenticatedSession } from "@/lib/session";
 import type { ProjectDetail, RequirementRecord } from "@/types/brief";
 
 const HeroDocument3D = dynamic(
@@ -39,7 +40,7 @@ export default function LandingPage() {
 
   useEffect(() => {
     let active = true;
-    if (typeof api?.listProjects === "function") {
+    if (hasAuthenticatedSession() && typeof api?.listProjects === "function") {
       api
         .listProjects()
         .then((res) => {
