@@ -16,8 +16,6 @@ import {
   UserCheck,
 } from "lucide-react";
 import { BriefReadyLogo } from "@/components/brand/BriefReadyLogo";
-import { PublicFooter } from "@/components/layout/PublicFooter";
-import { PublicNav } from "@/components/layout/PublicNav";
 import { Badge, Button, Card, Input } from "@/components/ui/primitives";
 import { api } from "@/lib/api";
 import {
@@ -245,14 +243,13 @@ export function AuthPortal({ initialMode = "signin" }: { initialMode?: AuthMode 
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F7F8FA] dark:bg-[#0F1629]">
-      <PublicNav />
-      <main className="flex-1 max-w-md mx-auto w-full px-4 py-12 space-y-6">
+    <div className="min-h-screen flex items-center justify-center bg-[#F7F8FA] dark:bg-[#0F1629] px-4 py-10">
+      <main className="max-w-md mx-auto w-full space-y-6">
         <div className="text-center space-y-2">
-          <div className="inline-flex items-center justify-center gap-2 mb-1">
+          <Link href="/" className="inline-flex items-center justify-center gap-2 mb-1">
             <BriefReadyLogo size={32} />
             <Badge variant="blue">Verified Accounts</Badge>
-          </div>
+          </Link>
           <h1 className="font-heading font-bold text-3xl text-[#172443] dark:text-white">
             {mode === "signup"
               ? "Create Your Account"
@@ -650,7 +647,6 @@ export function AuthPortal({ initialMode = "signin" }: { initialMode?: AuthMode 
           )}
         </Card>
       </main>
-      <PublicFooter />
     </div>
   );
 }
