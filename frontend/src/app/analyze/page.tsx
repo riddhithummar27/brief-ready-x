@@ -67,6 +67,50 @@ const SCAN_STATUS_STEPS = [
   "Agent 6: Validating source evidence & assembling final brief...",
 ];
 
+function validateRequirementInput(text: string): string | null {
+  const cleaned = text.trim();
+  const nonSpace = cleaned.replace(/\s+/g, "");
+  if (nonSpace.length < 10) {
+    return "Enter valid details — please paste at least 15 characters describing what needs to be built.";
+  }
+  const letters = nonSpace.replace(/[0-9!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/g, "").split("");
+  if (letters.length / Math.max(nonSpace.length, 1) < 0.45) {
+    return "Enter valid details — please describe actual project requirements instead of symbols or numbers only.";
+  }
+  if (/(.)\1{3,}/i.test(cleaned)) {
+    return "Enter valid details — repeated character gibberish is not a valid project requirement.";
+  }
+  const words = cleaned
+    .split(/\s+/)
+    .map((w) => w.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, ""))
+    .filter((w) => w.replace(/[0-9!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/g, "").length >= 2);
+  const uniqueWords = new Set(words.map((w) => w.toLowerCase()));
+  if (words.length < 3 || uniqueWords.size < 3) {
+    return "Enter valid details — please enter at least a few real words describing your project.";
+  }
+  const asciiLettersList = letters.filter((ch) => /[A-Za-z]/.test(ch));
+  const asciiLetters = asciiLettersList.length;
+  if (asciiLetters / Math.max(letters.length, 1) > 0.7) {
+    const trueVowels = asciiLettersList.filter((ch) => /[aeiou]/i.test(ch)).length;
+    if (asciiLetters >= 12 && trueVowels / asciiLetters < 0.18) {
+      return "Enter valid details — please provide meaningful project requirements instead of random characters.";
+    }
+    if (/[bcdfghjklmnpqrstvwxz]{6,}/i.test(cleaned)) {
+      return "Enter valid details — please provide meaningful project requirements instead of random characters.";
+    }
+    const longAsciiWords = words.filter(
+      (w) => w.length >= 4 && /^[A-Za-z]+$/.test(w) && w !== w.toUpperCase()
+    );
+    if (longAsciiWords.length > 0) {
+      const vowelless = longAsciiWords.filter((w) => !/[aeiouy]/i.test(w)).length;
+      if (vowelless / longAsciiWords.length >= 0.5) {
+        return "Enter valid details — please provide clear, meaningful project requirements.";
+      }
+    }
+  }
+  return null;
+}
+
 export default function NewAnalysisPage() {
   const router = useRouter();
   const { setActiveProjectId, pushToast } = useBriefStore();
@@ -141,14 +185,21 @@ export default function NewAnalysisPage() {
     setErrorBanner(null);
 
     if (projectName.trim().length < 2) {
-      setErrorBanner("Please enter a project name (at least 2 characters).");
+      setErrorBanner("Enter valid details — please enter a valid project name (at least 2 characters).");
       return;
     }
-    if (!file && requestText.trim().length < 15) {
-      setErrorBanner(
-        "Please paste a client project request (min 15 chars) or upload a Photo, PDF, DOCX, or TXT document."
-      );
-      return;
+    if (!file) {
+      if (requestText.trim().length < 15) {
+        setErrorBanner(
+          "Enter valid details — please paste a client project request (min 15 chars) or upload a Photo, PDF, DOCX, or TXT document."
+        );
+        return;
+      }
+      const validationMsg = validateRequirementInput(requestText);
+      if (validationMsg) {
+        setErrorBanner(validationMsg);
+        return;
+      }
     }
 
     setIsAnalyzing(true);
@@ -164,7 +215,7 @@ export default function NewAnalysisPage() {
       setActiveProjectId(detail.project.id);
       pushToast({
         title: "Analysis complete",
-        description: `Generated evidence-backed brief for ${detail.project.name}`,
+        description: `Generated evidence-backed brief for ${detail.project.name}. You can now send missing details to your client via Send Mail.`,
         variant: "success",
       });
       router.push(`/projects/${detail.project.id}`);

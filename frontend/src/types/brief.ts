@@ -151,6 +151,15 @@ export interface BriefVersionRecord {
   created_at: string;
 }
 
+export interface AnalyzeEmailDeliveryResult {
+  sent: boolean;
+  delivery_status: string;
+  recipient: string;
+  share_url: string;
+  subject: string;
+  message: string;
+}
+
 export interface ProjectDetail {
   project: ProjectSummary;
   original_request: {
@@ -176,6 +185,57 @@ export interface ProjectDetail {
   dependencies: DependencyRecord[];
   versions: BriefVersionRecord[];
   agent_council?: AgentCouncilMember[];
+  activity?: NotificationRecord[];
+  collaboration?: CollaborationState;
+  blueprint?: ProjectBlueprint | null;
+  email_delivery?: AnalyzeEmailDeliveryResult;
+}
+
+export interface EmailOutreachRecord {
+  id: string;
+  mode: "initial" | "followup";
+  recipient: string;
+  subject: string;
+  sent: boolean;
+  delivery_status: string;
+  provider: string;
+  unanswered_count: number;
+  sent_at: string;
+}
+
+export interface CollaborationState {
+  client_email: string;
+  client_name: string;
+  reminder_hours: number;
+  auto_followup_enabled: boolean;
+  last_sent_at?: string | null;
+  next_followup_at?: string | null;
+  followup_count: number;
+  followup_due?: boolean;
+  email_history: EmailOutreachRecord[];
+  approved_requirement_codes: string[];
+  approved_by_client_at?: string | null;
+  client_approval_note?: string;
+}
+
+export interface PublicRequirementReviewItem {
+  code: string;
+  title: string;
+  description: string;
+  classification: RequirementClassification;
+  priority: PriorityLevel;
+  status: RequirementStatus;
+  clarification: string;
+}
+
+export interface ScopeChangeAlert {
+  name: string;
+  category: string;
+  severity: string;
+  reason: string;
+  potential_impact: string;
+  recommended_action: string;
+  related_requirement_code?: string | null;
 }
 
 export interface ProposedAction {
@@ -204,4 +264,129 @@ export interface NotificationRecord {
   severity: "info" | "success" | "warning" | "error";
   is_read: boolean;
   created_at: string;
+}
+
+export interface TechStackRecommendation {
+  layer: string;
+  recommended_tech: string;
+  alternatives: string[];
+  rationale: string;
+  requirement_codes: string[];
+}
+
+export interface ArchitectureNode {
+  id: string;
+  label: string;
+  layer: string;
+  tech: string;
+  description: string;
+}
+
+export interface ArchitectureEdge {
+  source: string;
+  target: string;
+  protocol: string;
+  label: string;
+}
+
+export interface DatabaseColumn {
+  name: string;
+  data_type: string;
+  constraints: string;
+  notes: string;
+}
+
+export interface DatabaseTable {
+  name: string;
+  purpose: string;
+  related_requirement_codes: string[];
+  columns: DatabaseColumn[];
+  relationships: string[];
+}
+
+export interface RoadmapTask {
+  id: string;
+  title: string;
+  description: string;
+  related_requirement_codes: string[];
+  estimated_hours: number;
+  priority: PriorityLevel;
+  acceptance_criteria: string;
+}
+
+export interface DevelopmentModule {
+  module_name: string;
+  phase: string;
+  objective: string;
+  tasks: RoadmapTask[];
+  dependencies: string[];
+}
+
+export interface MilestoneEstimate {
+  phase: string;
+  title: string;
+  duration_weeks: number;
+  deliverables: string[];
+  exit_criteria: string;
+}
+
+export interface EffortEstimation {
+  overall_complexity: string;
+  total_estimated_hours: number;
+  estimated_duration_weeks: number;
+  recommended_team: string;
+  client_deadline_note: string;
+  assumptions: string[];
+  milestones: MilestoneEstimate[];
+}
+
+export interface ApiIntegrationSpec {
+  name: string;
+  category: string;
+  direction: string;
+  purpose: string;
+  auth_method: string;
+  endpoints_or_events: string[];
+  related_requirement_codes: string[];
+  is_blocking_decision: boolean;
+}
+
+export interface TechnicalFeasibilityItem {
+  area: string;
+  severity: PriorityLevel;
+  challenge: string;
+  impact: string;
+  mitigation: string;
+  prerequisite_decision: string;
+}
+
+export interface DevelopmentReadinessReport {
+  readiness_status: string;
+  readiness_score: number;
+  confirmed_count: number;
+  approved_count: number;
+  unresolved_blockers_count: number;
+  executive_summary: string;
+  approved_requirements_summary: string[];
+  pre_dev_checklist: string[];
+  blocking_decisions: string[];
+}
+
+export interface ProjectBlueprint {
+  project_id: string;
+  project_name: string;
+  domain_summary: string;
+  tech_stack: TechStackRecommendation[];
+  architecture_nodes: ArchitectureNode[];
+  architecture_edges: ArchitectureEdge[];
+  architecture_mermaid: string;
+  database_tables: DatabaseTable[];
+  er_mermaid: string;
+  modules: DevelopmentModule[];
+  effort: EffortEstimation;
+  api_integrations: ApiIntegrationSpec[];
+  feasibility: TechnicalFeasibilityItem[];
+  readiness_report: DevelopmentReadinessReport;
+  generated_at: string;
+  model_used: string;
 }

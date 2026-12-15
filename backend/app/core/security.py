@@ -41,6 +41,70 @@ def sanitize_text_input(text: str, max_chars: int = 80_000) -> str:
     return cleaned
 
 
+_REPEATED_CHAR_RE = re.compile(r"(.)\1{3,}", re.IGNORECASE)
+_CONSONANT_RUN_RE = re.compile(r"[bcdfghjklmnpqrstvwxz]{6,}", re.IGNORECASE)
+
+
+def validate_meaningful_requirement_text(text: str) -> str:
+    """Reject random keystrokes, repeated characters, or non-meaningful gibberish."""
+    cleaned = (text or "").strip()
+    non_space = re.sub(r"\s+", "", cleaned)
+    if len(non_space) < 10:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Enter valid details — please describe actual project requirements (at least 15 characters).",
+        )
+
+    alpha_chars = [ch for ch in non_space if ch.isalpha()]
+    if len(alpha_chars) / max(len(non_space), 1) < 0.45:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Enter valid details — please write real project requirements instead of symbols or numbers only.",
+        )
+
+    if _REPEATED_CHAR_RE.search(cleaned):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Enter valid details — repeated character gibberish is not a valid project requirement.",
+        )
+
+    ascii_alpha = sum(1 for ch in alpha_chars if "a" <= ch.lower() <= "z")
+    tokens = [re.sub(r"^[^A-Za-z0-9]+|[^A-Za-z0-9]+$", "", tok) for tok in cleaned.split()]
+    words = [tok for tok in tokens if sum(c.isalpha() for c in tok) >= 2]
+
+    if len(words) < 3 or len({w.lower() for w in words}) < 3:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Enter valid details — please enter at least a few real words describing what needs to be built.",
+        )
+
+    if ascii_alpha / max(len(alpha_chars), 1) > 0.7:
+        true_vowels = sum(1 for ch in alpha_chars if ch.lower() in "aeiou")
+        if ascii_alpha >= 12 and (true_vowels / ascii_alpha) < 0.18:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Enter valid details — please provide meaningful project requirements instead of random characters.",
+            )
+        if _CONSONANT_RUN_RE.search(cleaned):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Enter valid details — could not recognize valid words in your requirement text.",
+            )
+        long_ascii_words = [
+            w for w in words
+            if len(w) >= 4 and w.isalpha() and not w.isupper()
+        ]
+        if long_ascii_words:
+            vowelless = sum(1 for w in long_ascii_words if not re.search(r"[aeiouyAEIOUY]", w))
+            if vowelless / len(long_ascii_words) >= 0.5:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Enter valid details — please provide clear, meaningful project requirements.",
+                )
+
+    return cleaned
+
+
 def wrap_untrusted_document(text: str) -> str:
     """Delimit untrusted client text and neutralize overt control tags before sending to Gemini."""
     sanitized = text

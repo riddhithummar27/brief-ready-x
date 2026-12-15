@@ -1183,6 +1183,454 @@ def test_mediconnect_healthcare_domain_and_feature_completeness():
     assert "[pending client confirmation]" not in ac1.lower()
 
 
+def test_client_collaboration_email_followup_approval_and_scope_alerts(client: TestClient, monkeypatch):
+    headers = {"X-Session-Id": "session_collab_e2e_test"}
+    demo = client.post("/api/demo/load", headers=headers)
+    assert demo.status_code == 200
+    data = demo.json()
+    pid = data["project"]["id"]
+    first_q = data["client_questions"][0]
+
+    from app.core.config import get_settings
+
+    # Force unconfigured SMTP for step 1 & 2 even when backend/.env defines live Gmail SMTP
+    monkeypatch.setenv("SMTP_HOST", "")
+    monkeypatch.setenv("SMTP_USER", "")
+    monkeypatch.setenv("SMTP_PASS", "")
+    get_settings.cache_clear()
+
+    # 1. Compose personalized email containing portal link and unanswered questions
+    comp = client.post(
+        f"/api/projects/{pid}/collaboration/compose-email",
+        headers=headers,
+        json={
+            "client_email": "stakeholder@clientcorp.com",
+            "client_name": "Anita Sharma",
+            "mode": "initial",
+            "portal_base_url": "http://localhost:3000",
+        },
+    )
+    assert comp.status_code == 200
+    cj = comp.json()
+    assert "/clarify/" in cj["share_url"]
+    assert "Anita Sharma" in cj["body_text"]
+    assert cj["unanswered_count"] >= 1
+
+    # 2. Send email with unconfigured SMTP -> honest 'smtp_unconfigured' status + mailto fallback
+    unsent = client.post(
+        f"/api/projects/{pid}/collaboration/send-email",
+        headers=headers,
+        json={
+            "client_email": "stakeholder@clientcorp.com",
+            "client_name": "Anita Sharma",
+            "portal_base_url": "http://localhost:3000",
+        },
+    )
+    assert unsent.status_code == 200
+    assert unsent.json()["sent"] is False
+    assert unsent.json()["delivery_status"] == "smtp_unconfigured"
+
+    # 3. Send email with SMTP credentials -> sends real multipart MIME via smtplib.SMTP
+    sent_messages = []
+
+    class FakeSMTP:
+        def __init__(self, host, port, timeout=15):
+            self.host = host
+            self.port = port
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+        def ehlo(self):
+            pass
+        def starttls(self, context=None):
+            pass
+        def login(self, user, pw):
+            self.user = user
+        def send_message(self, msg):
+            sent_messages.append(msg)
+
+    with patch("app.services.collaboration_service.smtplib.SMTP", FakeSMTP):
+        sent_res = client.post(
+            f"/api/projects/{pid}/collaboration/send-email",
+            headers=headers,
+            json={
+                "client_email": "stakeholder@clientcorp.com",
+                "client_name": "Anita Sharma",
+                "mode": "initial",
+                "reminder_hours": 24,
+                "portal_base_url": "http://localhost:3000",
+                "smtp_override": {
+                    "smtp_host": "smtp.gmail.com",
+                    "smtp_port": 587,
+                    "smtp_user": "dev@briefready.app",
+                    "smtp_pass": "app-password-demo",
+                },
+            },
+        )
+    assert sent_res.status_code == 200
+    sr = sent_res.json()
+    assert sr["sent"] is True
+    assert sr["delivery_status"] == "sent"
+    assert len(sent_messages) == 1
+    assert sent_messages[0]["To"] == "stakeholder@clientcorp.com"
+    share_url = sr["share_url"]
+    token = share_url.split("/clarify/")[-1]
+
+    # 4. Public portal bundle must NEVER leak client_email or email_history
+    pub_get = client.get(f"/api/public/clarify/{token}")
+    assert pub_get.status_code == 200
+    assert "stakeholder@clientcorp.com" not in json.dumps(pub_get.json())
+    assert len(pub_get.json()["requirements_for_approval"]) >= 1
+
+    # 5. Client submits answer introducing unrequested scope ('Apple Watch app' + 'SAP ERP')
+    pub_sub = client.post(
+        f"/api/public/clarify/{token}/submit",
+        json={
+            "answers": [
+                {
+                    "question_id": first_q["id"],
+                    "client_answer": "Use Razorpay for payments, and we also want to add an Apple Watch companion app integrated with SAP ERP.",
+                }
+            ]
+        },
+    )
+    assert pub_sub.status_code == 200
+    ps = pub_sub.json()
+    assert ps["updated_count"] == 1
+    assert ps["brief_regenerated"] is True
+    assert len(ps["scope_change_alerts"]) >= 1
+
+    # 6. Client approves finalized requirements on public portal
+    approve_codes = [r["code"] for r in ps["requirements_for_approval"][:2]]
+    pub_app = client.post(
+        f"/api/public/clarify/{token}/approve",
+        json={
+            "client_name": "Anita Sharma",
+            "approved_codes": approve_codes,
+            "approval_note": "Confirmed v1 scope",
+        },
+    )
+    assert pub_app.status_code == 200
+    assert set(approve_codes).issubset(set(pub_app.json()["approved_requirement_codes"]))
+
+    # 7. Generate AI conversational follow-up questions based on client's Razorpay response
+    fup = client.post(
+        f"/api/projects/{pid}/collaboration/followup-questions",
+        headers=headers,
+        json={"focus_note": ""},
+    )
+    assert fup.status_code == 200
+    assert fup.json()["added_count"] >= 1
+
+    # 8. Collaboration state & Change History reflect emails, answers, scope alerts, follow-ups & approvals
+    col = client.get(f"/api/projects/{pid}/collaboration", headers=headers)
+    assert col.status_code == 200
+    col_data = col.json()
+    events = [a["event_type"] for a in col_data["activity"]]
+    assert "client_email_sent" in events
+    assert "client_answer_recorded" in events
+    assert "scope_change_detected" in events
+    assert "requirement_approved" in events
+    assert "followup_questions_generated" in events
+
+
+def test_analyze_direct_client_email_sending(client: TestClient, monkeypatch):
+    headers = {"X-Session-Id": "session_analyze_direct_mail"}
+
+    # Invalid client email fails fast with 400 before running analysis
+    bad = client.post(
+        "/api/analyze",
+        headers=headers,
+        json={
+            "project_name": "Direct Mail Bad Email",
+            "project_category": "Web Application",
+            "request_text": "Build an e-commerce checkout site with user login and inventory dashboard.",
+            "client_email": "not-an-email",
+            "send_client_email": True,
+        },
+    )
+    assert bad.status_code == 400
+
+    stage1_mock = {
+        "project_summary": "E-commerce checkout storefront with user login.",
+        "extracted_requirements": [
+            {
+                "id": "REQ-001",
+                "title": "Customer Login",
+                "description": "Users can log in to manage orders.",
+                "exact_quote": "user login",
+                "requirement_type": "functional",
+                "initial_classification": "confirmed",
+            }
+        ],
+    }
+    stage2_mock = {
+        "classified_requirements": [
+            {
+                "id": "REQ-001",
+                "title": "Customer Login",
+                "description": "Users can log in to manage orders.",
+                "requirement_type": "functional",
+                "classification": "confirmed",
+                "exact_quotes": ["user login"],
+                "reasoning": "Explicitly requested.",
+                "priority": "high",
+                "confidence": 0.92,
+                "clarification": "",
+            }
+        ],
+        "missing_decisions": [
+            {
+                "id": "REQ-101",
+                "title": "Payment Gateway Selection",
+                "description": "Payment provider and refund rules are not specified.",
+                "requirement_type": "integration",
+                "classification": "missing",
+                "exact_quotes": [],
+                "reasoning": "Checkout requires a payment provider decision.",
+                "priority": "critical",
+                "confidence": 0.9,
+                "clarification": "Which payment gateway should be integrated?",
+            }
+        ],
+        "contradictions": [],
+    }
+    stage5_mock = {
+        "deliverables": [],
+        "client_questions": [
+            {
+                "question_text": "Which payment gateway (e.g., Stripe, Razorpay) should be integrated?",
+                "reason": "Determines checkout SDK and settlement flow.",
+                "related_requirement_code": "REQ-101",
+                "priority": "critical",
+                "expected_response_type": "choice",
+            }
+        ],
+        "risks": [],
+        "dependencies": [],
+    }
+
+    sent_messages = []
+
+    class FakeSMTP:
+        def __init__(self, host, port, timeout=15):
+            self.host = host
+            self.port = port
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+        def ehlo(self):
+            pass
+        def starttls(self, context=None):
+            pass
+        def login(self, user, pw):
+            self.user = user
+        def send_message(self, msg):
+            sent_messages.append(msg)
+
+    monkeypatch.setenv("SMTP_HOST", "smtp.gmail.com")
+    monkeypatch.setenv("SMTP_PORT", "587")
+    monkeypatch.setenv("SMTP_USER", "sender@briefready.test")
+    monkeypatch.setenv("SMTP_PASS", "test-app-password")
+    monkeypatch.setenv("SMTP_FROM", "sender@briefready.test")
+    from app.core.config import get_settings
+    get_settings.cache_clear()
+
+    try:
+        with (
+            patch(
+                "app.services.analysis_pipeline.generate_structured_json",
+                new=AsyncMock(side_effect=[stage1_mock, stage2_mock, stage5_mock]),
+            ),
+            patch(
+                "app.services.collaboration_service.generate_structured_json",
+                new=AsyncMock(side_effect=RuntimeError("offline-test-fallback")),
+            ),
+            patch("app.services.collaboration_service.smtplib.SMTP", FakeSMTP),
+        ):
+            res = client.post(
+                "/api/analyze",
+                headers=headers,
+                json={
+                    "project_name": "Direct Mail Storefront",
+                    "project_category": "E-Commerce & Marketplace",
+                    "request_text": "We need an e-commerce checkout site with user login and inventory tracking.",
+                    "client_email": "client@acme.io",
+                    "custom_email_note": "Please answer these before our kickoff call tomorrow.",
+                    "custom_email_subject": "Action Needed: Direct Mail Storefront Clarifications",
+                    "portal_base_url": "http://localhost:3000",
+                    "send_client_email": True,
+                },
+            )
+    finally:
+        get_settings.cache_clear()
+
+    assert res.status_code == 200
+    body = res.json()
+    assert body["email_delivery"]["sent"] is True
+    assert body["email_delivery"]["recipient"] == "client@acme.io"
+    assert body["email_delivery"]["subject"] == "Action Needed: Direct Mail Storefront Clarifications"
+    assert "/clarify/" in body["email_delivery"]["share_url"]
+    assert len(sent_messages) == 1
+    assert sent_messages[0]["To"] == "client@acme.io"
+    raw_mail = sent_messages[0].as_string()
+    assert "Please answer these before our kickoff call tomorrow." in raw_mail
+    assert "http://localhost:3000/clarify/" in raw_mail
+
+
+def test_analyze_rejects_gibberish_with_enter_valid_details(client: TestClient):
+    headers = {"X-Session-Id": "session_gibberish_guard"}
+    for junk in [
+        "jhgghhhhhhhhhhhhhhhhg",
+        "aaaaaaaaaaaaaaa bbbbbbbbbbbbbbb",
+        "12345678901234567890",
+        "qwertyuiopasdfghjklzxcvbnm",
+        "zxcvb nmqwe rtyup",
+    ]:
+        res = client.post(
+            "/api/analyze",
+            headers=headers,
+            json={
+                "project_name": "Test App",
+                "project_category": "Web Application",
+                "request_text": junk,
+            },
+        )
+        assert res.status_code == 400, f"Expected 400 for gibberish {junk!r}, got {res.status_code}"
+        assert "enter valid details" in res.json()["detail"].lower()
+
+
+def test_blueprint_generator_grounded_domain_and_exports(client: TestClient):
+    headers = {"X-Session-Id": "session_blueprint_e2e"}
+    # Load demo project first
+    demo = client.post("/api/demo/load", headers=headers)
+    assert demo.status_code == 200
+    pid = demo.json()["project"]["id"]
+
+    # 1. Before generation, blueprint is None
+    g0 = client.get(f"/api/projects/{pid}/blueprint", headers=headers)
+    assert g0.status_code == 200
+    assert g0.json()["needs_generation"] is True
+
+    # 2. Generate blueprint via grounded service (mocking LLM offline fallback so test is deterministic)
+    with patch(
+        "app.services.blueprint_service.generate_structured_json",
+        new=AsyncMock(side_effect=RuntimeError("offline-unit-test")),
+    ):
+        gen = client.post(
+            f"/api/projects/{pid}/blueprint/generate",
+            headers=headers,
+            json={"team_size": 3, "preferred_stack": "Next.js + FastAPI"},
+        )
+    assert gen.status_code == 200
+    bp = gen.json()["blueprint"]
+
+    # Verify all 8 blueprint modules exist and math is 100% consistent
+    assert len(bp["tech_stack"]) >= 4
+    assert len(bp["architecture_nodes"]) >= 4
+    assert bp["architecture_mermaid"].startswith("flowchart LR")
+    assert len(bp["database_tables"]) >= 3
+    assert bp["er_mermaid"].startswith("erDiagram")
+    assert len(bp["modules"]) == 3
+    task_sum = sum(t["estimated_hours"] for m in bp["modules"] for t in m["tasks"])
+    assert bp["effort"]["total_estimated_hours"] == task_sum
+    assert bp["readiness_report"]["confirmed_count"] >= 1
+    assert len(bp["feasibility"]) >= 1
+
+    # 3. Verify persistence on GET /blueprint and GET /projects/{pid}
+    g1 = client.get(f"/api/projects/{pid}/blueprint", headers=headers)
+    assert g1.status_code == 200
+    assert g1.json()["needs_generation"] is False
+    assert g1.json()["blueprint"]["effort"]["total_estimated_hours"] == task_sum
+
+    # 4. Verify Readiness Report exports (PDF, Markdown, JSON)
+    pdf_exp = client.post(f"/api/projects/{pid}/blueprint/export", headers=headers, json={"format": "pdf"})
+    assert pdf_exp.status_code == 200
+    assert pdf_exp.content.startswith(b"%PDF")
+
+    md_exp = client.post(f"/api/projects/{pid}/blueprint/export", headers=headers, json={"format": "markdown"})
+    assert md_exp.status_code == 200
+    assert b"Development Readiness Report" in md_exp.content
+
+    json_exp = client.post(f"/api/projects/{pid}/blueprint/export", headers=headers, json={"format": "json"})
+    assert json_exp.status_code == 200
+    assert json.loads(json_exp.content)["effort"]["total_estimated_hours"] == task_sum
+
+    # 5. Domain accuracy check: Healthcare context must NOT contain Shopify/WooCommerce contamination
+    from app.services.blueprint_service import _finalize_blueprint_metrics
+    from app.services.analysis_pipeline import _detect_project_domain
+    from app.schemas.analysis import ProjectBlueprint, TechStackRecommendation, DatabaseTable
+
+    hc_detail = {
+        "project": {"id": "hc-1", "name": "MediConnect", "category": "Healthcare", "completeness_score": 82},
+        "original_request": {"raw_text": "Patients book doctor video visits and view prescriptions.", "additional_context": ""},
+        "requirements": [
+            {"code": "REQ-001", "title": "Doctor Video Visits", "description": "Video consultations", "classification": "confirmed", "priority": "high", "status": "open"},
+        ],
+        "risks": [],
+        "dependencies": [],
+        "client_questions": [],
+        "collaboration": {"approved_requirement_codes": ["REQ-001"]},
+    }
+    dom = _detect_project_domain("Patients book doctor video visits and view prescriptions.", "Healthcare")
+    contaminated = ProjectBlueprint(
+        project_id="hc-1",
+        project_name="MediConnect",
+        domain_summary="Healthcare",
+        tech_stack=[
+            TechStackRecommendation(layer="Commerce", recommended_tech="Shopify Storefront", rationale="Sell items", requirement_codes=["REQ-001"]),
+            TechStackRecommendation(layer="Frontend", recommended_tech="Next.js", rationale="Patient portal", requirement_codes=["REQ-001", "REQ-999"]),
+        ],
+        database_tables=[DatabaseTable(name="users", purpose="Accounts", related_requirement_codes=["REQ-001"], columns=[])],
+    )
+    cleaned = _finalize_blueprint_metrics(contaminated, hc_detail, dom)
+    assert all("shopify" not in s.recommended_tech.lower() for s in cleaned.tech_stack)
+    assert cleaned.tech_stack[0].requirement_codes == ["REQ-001"]  # Stripped hallucinated REQ-999
+    assert cleaned.readiness_report.approved_count == 1
 
 
 
+
+
+
+
+
+
+
+def test_demo_projects_are_session_isolated(client: TestClient):
+    owner = {"X-Session-Id": "demo_owner_regression"}
+    other = {"X-Session-Id": "demo_other_regression"}
+    loaded = client.post("/api/demo/load", headers=owner)
+    assert loaded.status_code == 200
+    project_id = loaded.json()["project"]["id"]
+    assert client.get(f"/api/projects/{project_id}", headers=owner).status_code == 200
+    assert client.get(f"/api/projects/{project_id}", headers=other).status_code == 403
+    assert project_id not in {p["id"] for p in client.get("/api/projects", headers=other).json()["projects"]}
+    assert client.patch(f"/api/projects/{project_id}", headers=other, json={"name": "Changed"}).status_code == 403
+
+def test_invalid_analysis_json_returns_client_error(client: TestClient):
+    headers = {"X-Session-Id": "invalid_json_regression", "Content-Type": "application/json"}
+    assert client.post("/api/analyze", headers=headers, content="{").status_code == 422
+    assert client.post("/api/analyze", headers=headers, json={"project_name": "X"}).status_code == 422
+
+
+def test_conflict_requires_two_distinct_source_passages():
+    item = _Stage2ClassifiedReq(
+        id="REQ-001", title="Access conflict", description="Conflicting access rules.",
+        classification=RequirementClassification.CONTRADICTORY,
+        exact_quotes=["Admins can view reports."],
+        conflict_pair_quote="Customers can view reports.",
+        reasoning="Access rules conflict.",
+    )
+    result = validate_evidence_stage3([item], "Admins can view reports.").pop()
+    assert result.evidence_verified is False
+    assert result.status.value == "needs_review"
+    result = validate_evidence_stage3([item], "Admins can view reports. Customers can view reports.").pop()
+    assert result.evidence_verified is True
+
+def test_quote_offsets_preserve_unicode_positions():
+    source = "İstanbul: ADMIN access is required."
+    ok, start, end, _ = find_quote_offsets(source, "admin access is required.")
+    assert ok and source[start:end] == "ADMIN access is required."

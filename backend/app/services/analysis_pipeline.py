@@ -195,9 +195,9 @@ def find_quote_offsets(source_text: str, quote: str) -> Tuple[bool, Optional[int
         return True, idx, idx + len(q), "Exact match verified in original request."
 
     # 2. Case-insensitive exact match
-    lower_idx = source_text.lower().find(q.lower())
-    if lower_idx != -1:
-        return True, lower_idx, lower_idx + len(q), "Case-insensitive match verified in original request."
+    case_match = re.search(re.escape(q), source_text, re.IGNORECASE)
+    if case_match:
+        return True, case_match.start(), case_match.end(), "Case-insensitive match verified in original request."
 
     # 3. Whitespace-tolerant regex match
     tokens = [re.escape(tok) for tok in q.split() if tok]
@@ -264,7 +264,10 @@ def validate_evidence_stage3(
                     )
                 )
 
-            # Flag for review if confirmed/unclear/contradictory lacks verified source text
+            # A conflict requires two distinct, verified source passages.
+            if item.classification == RequirementClassification.CONTRADICTORY:
+                spans = {(e.start_offset, e.end_offset) for e in evidence_list if e.verified_in_source}
+                any_verified = len(spans) >= 2 and all(e.verified_in_source for e in evidence_list)
             status = RequirementStatus.OPEN if any_verified else RequirementStatus.NEEDS_REVIEW
 
         validated.append(
@@ -395,7 +398,7 @@ def audit_stage2_classifications(
 ) -> List[RequirementItem]:
     """Deterministically prevent over-confirmation of ambiguous claims and distinguish ambiguities from contradictions."""
     full_context = f"{raw_request}\n{additional_context}".strip()
-    if not _should_run_deep_audit(reqs, full_context):
+    if not reqs and not full_context:
         return reqs
 
     low_full = full_context.lower()
@@ -1642,6 +1645,17 @@ def augment_scopeshield_and_dependencies(
         if not is_dup:
             seen_q_norms.append((q_norm, q_words))
             deduped_qs.append(q)
+    # Preserve declared priority while ordering ties by linked, unresolved risk.
+    risk_weight = {"critical": 3, "high": 2, "medium": 1, "low": 0}
+    linked_risk: Dict[str, int] = {}
+    for risk in stage5.risks:
+        code = (risk.related_requirement_code or "").strip().upper()
+        if code and risk.status != "resolved":
+            linked_risk[code] = max(linked_risk.get(code, 0), risk_weight.get(risk.severity.value, 0))
+    deduped_qs.sort(key=lambda q: (
+        prio_rank.get(q.priority.value, 2),
+        -linked_risk.get((q.related_requirement_code or "").strip().upper(), 0),
+    ))
     stage5.client_questions = deduped_qs
     return stage5
 

@@ -570,3 +570,119 @@ def generate_export(
         return md, "text/markdown; charset=utf-8", f"{slug}.md"
     txt = build_txt_brief(detail, include_original_request).encode("utf-8")
     return txt, "text/plain; charset=utf-8", f"{slug}.txt"
+
+
+def build_blueprint_readiness_markdown(detail: Dict[str, Any], blueprint: Dict[str, Any]) -> str:
+    proj = detail["project"]
+    rr = blueprint.get("readiness_report") or {}
+    effort = blueprint.get("effort") or {}
+    lines: List[str] = [
+        f"# {proj['name']} — Development Readiness Report & Technical Blueprint",
+        "",
+        f"**Readiness Status:** {rr.get('readiness_status', 'Pending')}  ",
+        f"**Readiness Score:** {rr.get('readiness_score', 0)}/100  ",
+        f"**Domain:** {blueprint.get('domain_summary', proj.get('category', ''))}  ",
+        f"**Confirmed Requirements:** {rr.get('confirmed_count', 0)} | **Client-Approved:** {rr.get('approved_count', 0)} | **Blocking Decisions:** {rr.get('unresolved_blockers_count', 0)}",
+        "",
+        "## Executive Summary",
+        rr.get("executive_summary", ""),
+        "",
+        "## Approved & Confirmed Requirements",
+    ]
+    for item in rr.get("approved_requirements_summary") or []:
+        lines.append(f"- {item}")
+
+    if rr.get("blocking_decisions"):
+        lines += ["", "## Blocking Decisions Required Before Sprint 1"]
+        for b in rr["blocking_decisions"]:
+            lines.append(f"- [BLOCKER] {b}")
+
+    lines += ["", "## Recommended Tech Stack"]
+    for st in blueprint.get("tech_stack") or []:
+        lines.append(f"- **{st.get('layer')}:** {st.get('recommended_tech')} — {st.get('rationale')}")
+
+    lines += ["", "## System Architecture (Mermaid)", "```mermaid", blueprint.get("architecture_mermaid", ""), "```"]
+    lines += ["", "## Database Schema & ER Diagram", "```mermaid", blueprint.get("er_mermaid", ""), "```", ""]
+    for tbl in blueprint.get("database_tables") or []:
+        lines.append(f"### Table: `{tbl.get('name')}`")
+        lines.append(tbl.get("purpose", ""))
+        for col in tbl.get("columns") or []:
+            lines.append(f"- `{col.get('name')}` ({col.get('data_type')}) {col.get('constraints', '')} {col.get('notes', '')}".strip())
+        lines.append("")
+
+    lines += [
+        "## Effort & Timeline Estimation",
+        f"- **Complexity:** {effort.get('overall_complexity', 'Medium')}",
+        f"- **Estimated Effort:** {effort.get('total_estimated_hours', 0)} engineering hours (~{effort.get('estimated_duration_weeks', 0)} weeks)",
+        f"- **Team Structure:** {effort.get('recommended_team', '')}",
+        f"- **Timeline Note:** {effort.get('client_deadline_note', '')}",
+        "",
+        "## Phased Development Roadmap",
+    ]
+    for mod in blueprint.get("modules") or []:
+        lines.append(f"### {mod.get('module_name')}")
+        lines.append(mod.get("objective", ""))
+        for t in mod.get("tasks") or []:
+            lines.append(f"- **[{t.get('id')}] {t.get('title')}** ({t.get('estimated_hours')}h, {str(t.get('priority', 'medium')).upper()}): {t.get('description')}")
+            if t.get("acceptance_criteria"):
+                lines.append(f"  - Acceptance Criteria: {t.get('acceptance_criteria')}")
+        lines.append("")
+
+    if blueprint.get("api_integrations"):
+        lines.append("## API & Integration Plan")
+        for api in blueprint["api_integrations"]:
+            lines.append(f"- **{api.get('name')}** ({api.get('direction')}, Auth: {api.get('auth_method')}): {api.get('purpose')}")
+
+    if blueprint.get("feasibility"):
+        lines += ["", "## Technical Feasibility & Implementation Risks"]
+        for f in blueprint["feasibility"]:
+            lines.append(f"- **[{str(f.get('severity', 'medium')).upper()}] {f.get('area')}**: {f.get('challenge')} -> Mitigation: {f.get('mitigation')}")
+
+    if rr.get("pre_dev_checklist"):
+        lines += ["", "## Pre-Development Readiness Checklist"]
+        for chk in rr["pre_dev_checklist"]:
+            lines.append(f"- [ ] {chk}")
+    return "\n".join(lines)
+
+
+def generate_blueprint_export(detail: Dict[str, Any], blueprint: Dict[str, Any], fmt: str) -> Tuple[bytes, str, str]:
+    slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", detail["project"]["name"].lower()).strip("-") or "project"
+    if fmt == "json":
+        return json.dumps(blueprint, indent=2, default=str).encode("utf-8"), "application/json", f"{slug}-blueprint-report.json"
+
+    md = build_blueprint_readiness_markdown(detail, blueprint)
+    if fmt == "markdown":
+        return md.encode("utf-8"), "text/markdown; charset=utf-8", f"{slug}-readiness-report.md"
+
+    # PDF via ReportLab reusing BriefReady X clean styling
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=LETTER, topMargin=0.65 * inch, bottomMargin=0.65 * inch, leftMargin=0.7 * inch, rightMargin=0.7 * inch)
+    styles = getSampleStyleSheet()
+    h1 = ParagraphStyle("BP_H1", parent=styles["Heading1"], fontName="Helvetica-Bold", fontSize=17, textColor=colors.HexColor("#172443"), spaceAfter=6)
+    h2 = ParagraphStyle("BP_H2", parent=styles["Heading2"], fontName="Helvetica-Bold", fontSize=12.5, textColor=colors.HexColor("#315EF5"), spaceBefore=12, spaceAfter=4)
+    h3 = ParagraphStyle("BP_H3", parent=styles["Heading3"], fontName="Helvetica-Bold", fontSize=10.5, textColor=colors.HexColor("#172443"), spaceBefore=8, spaceAfter=2)
+    body = ParagraphStyle("BP_Body", parent=styles["BodyText"], fontName="Helvetica", fontSize=9.5, leading=13.5, textColor=colors.HexColor("#20283A"), spaceAfter=4)
+
+    story = []
+    in_code_block = False
+    for raw_line in md.splitlines():
+        line = raw_line.strip()
+        if line.startswith("```"):
+            in_code_block = not in_code_block
+            continue
+        if in_code_block:
+            story.append(Paragraph(html.escape(_pdf_safe(line)), ParagraphStyle("BP_Code", parent=body, fontName="Courier", fontSize=8, leading=11)))
+            continue
+        if line.startswith("# "):
+            story.append(Paragraph(html.escape(_pdf_safe(line[2:])), h1))
+        elif line.startswith("## "):
+            story.append(Paragraph(html.escape(_pdf_safe(line[3:])), h2))
+        elif line.startswith("### "):
+            story.append(Paragraph(html.escape(_pdf_safe(line[4:])), h3))
+        elif line:
+            clean = _pdf_safe(line.replace("**", "").replace("`", ""))
+            story.append(Paragraph(html.escape(clean), body))
+        else:
+            story.append(Spacer(1, 4))
+    doc.build(story)
+    return buf.getvalue(), "application/pdf", f"{slug}-readiness-report.pdf"

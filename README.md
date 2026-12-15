@@ -6,7 +6,7 @@
 
 ## Core Workflow
 
-1. **Public Entry (No Sign-In Required):** Judges can click **Try Live Demo** on the landing page to explore the pre-loaded *NovaCart E-Commerce* analysis, or click **Start From Scratch** to paste a custom request or upload a `.pdf`, `.docx`, or `.txt` specification.
+1. **Public Entry (No Sign-In Required):** Judges can click **Try Live Demo** on the landing page to explore a session-specific copy of the curated *NovaCart E-Commerce* analysis, or click **Start From Scratch** to paste a custom request or upload a `.pdf`, `.docx`, or `.txt` specification.
 2. **9-Stage Multi-Stage AI Intelligence Engine:**
    - **Stage 1:** Atomic Requirement Extraction
    - **Stage 2:** Strict Classification (`confirmed`, `unclear`, `missing`, `contradictory`)
@@ -15,16 +15,16 @@
    - **Stage 5:** Categorized Deliverable Generation (`explicitly_requested` vs `ai_suggested`)
    - **Stage 6:** Prioritized Client Questions
    - **Stage 7:** Risk & Dependency Analysis (`React Flow` graph + Scope Creep Radar)
-   - **Stage 8:** 12-Section Brief Assembly & Rule-Based Completeness Scoring
+   - **Stage 8:** Brief Assembly & Rule-Based Completeness Scoring
    - **Stage 9:** Strict Pydantic v2 Validation & Retry
-3. **Human Editing & Copilot:** Edit requirements inline, resolve decisions, edit the full 12-section brief in **TipTap**, consult the **BriefReady Assistant** (powered by Google Gemini with explicit action-confirmation previews), compare versions, and export to **PDF, DOCX, Markdown, JSON, TXT, or Clipboard**.
+3. **Human Editing & Copilot:** Edit requirements inline, resolve decisions, edit the full 12-section brief in **TipTap**, consult the **BriefReady Assistant** (using the configured AI provider with explicit action-confirmation previews), compare versions, and export to **PDF, DOCX, Markdown, JSON, TXT, or Clipboard**.
 
 ---
 
 ## Architecture
 
 - **Frontend (`frontend/`):** Next.js 14 (App Router), React 18, TypeScript, Tailwind CSS, Radix UI, Framer Motion, Lucide React, Recharts, React Flow (`@xyflow/react`), TipTap, Zustand, TanStack Query.
-- **Backend (`backend/`):** Python, FastAPI, Pydantic v2, Google Gemini (`google-genai`), PyMuPDF, `python-docx`, ReportLab, SlowAPI rate limiting.
+- **Backend (`backend/`):** Python, FastAPI, Pydantic v2, Groq or Google Gemini (`google-genai`), PyMuPDF, `python-docx`, ReportLab, SlowAPI rate limiting.
 - **Database (`supabase/migrations/001_initial_schema.sql`):** Supabase PostgreSQL with 14 normalized UUID tables and Row Level Security (plus automatic zero-config SQLite local persistence when Supabase keys are not supplied).
 
 ---
@@ -43,7 +43,7 @@ python -m venv .venv
 
 pip install -r requirements.txt
 cp .env.example .env
-# Add your GEMINI_API_KEY in backend/.env
+# Add GROQ_API_KEY or GEMINI_API_KEY in backend/.env. Groq is preferred when configured.
 uvicorn app.main:app --reload --port 8000
 ```
 
@@ -63,7 +63,7 @@ Open `http://localhost:3000`.
 ### 3. Supabase Database Setup (Optional for Local, Recommended for Production)
 
 1. Create a Supabase project at [supabase.com](https://supabase.com).
-2. Open the **SQL Editor** and run `supabase/migrations/001_initial_schema.sql`.
+2. Open the **SQL Editor** and run `supabase/migrations/001_initial_schema.sql`, then `002_native_auth_verification.sql`.
 3. Add `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, and `SUPABASE_ANON_KEY` to `backend/.env` and `NEXT_PUBLIC_SUPABASE_URL` / `NEXT_PUBLIC_SUPABASE_ANON_KEY` to `frontend/.env.local`.
 
 ---
@@ -88,7 +88,7 @@ npm test
 
 ### Backend on Render
 1. Connect your GitHub repository to Render and use `render.yaml` (or create a Web Service rooted at `backend`).
-2. Set environment variables: `GEMINI_API_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_ANON_KEY`, `ALLOWED_ORIGINS` (your Vercel URL), `MAX_UPLOAD_SIZE=10485760`.
+2. Set environment variables: `GROQ_API_KEY` or `GEMINI_API_KEY`, a strong unique `SESSION_SECRET`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_ANON_KEY`, `ALLOWED_ORIGINS` (your Vercel URL), `MAX_UPLOAD_SIZE=10485760`.
 3. Health check endpoint: `/api/health`.
 
 ### Frontend on Vercel

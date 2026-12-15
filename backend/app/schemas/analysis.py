@@ -323,6 +323,11 @@ class AnalyzeTextRequest(BaseModel):
     request_text: str = Field(..., min_length=15, max_length=80_000)
     additional_context: str = Field(default="", max_length=10_000)
     analysis_depth: AnalysisDepth = AnalysisDepth.STANDARD
+    client_email: str = Field(default="", max_length=254)
+    custom_email_note: str = Field(default="", max_length=2_000)
+    custom_email_subject: str = Field(default="", max_length=240)
+    portal_base_url: str = Field(default="http://localhost:3000", max_length=500)
+    send_client_email: bool = False
 
 
 class RequirementCreateRequest(BaseModel):
@@ -434,3 +439,186 @@ class RiskUpdateRequest(BaseModel):
     status: Optional[str] = None
     recommended_action: Optional[str] = None
     severity: Optional[RiskSeverity] = None
+
+
+class SmtpConfigOverride(BaseModel):
+    smtp_host: str = Field(default="", max_length=160)
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_user: str = Field(default="", max_length=200)
+    smtp_pass: str = Field(default="", max_length=200)
+    smtp_from: str = Field(default="", max_length=200)
+
+
+class CollaborationEmailComposeRequest(BaseModel):
+    client_email: str = Field(..., min_length=5, max_length=200)
+    client_name: str = Field(default="", max_length=120)
+    mode: str = Field(default="initial", pattern="^(initial|followup)$")
+    portal_base_url: str = Field(default="http://localhost:3000", max_length=300)
+    custom_note: str = Field(default="", max_length=2000)
+
+
+class CollaborationEmailSendRequest(BaseModel):
+    client_email: str = Field(..., min_length=5, max_length=200)
+    client_name: str = Field(default="", max_length=120)
+    subject: Optional[str] = Field(default=None, max_length=250)
+    body_text: Optional[str] = Field(default=None, max_length=20_000)
+    body_html: Optional[str] = Field(default=None, max_length=40_000)
+    mode: str = Field(default="initial", pattern="^(initial|followup)$")
+    reminder_hours: int = Field(default=48, ge=1, le=720)
+    auto_followup_enabled: bool = True
+    portal_base_url: str = Field(default="http://localhost:3000", max_length=300)
+    custom_note: str = Field(default="", max_length=2000)
+    smtp_override: Optional[SmtpConfigOverride] = None
+
+
+class CollaborationSettingsRequest(BaseModel):
+    client_email: Optional[str] = Field(default=None, max_length=200)
+    client_name: Optional[str] = Field(default=None, max_length=120)
+    reminder_hours: Optional[int] = Field(default=None, ge=1, le=720)
+    auto_followup_enabled: Optional[bool] = None
+
+
+class PublicRequirementApprovalRequest(BaseModel):
+    client_name: str = Field(default="", max_length=120)
+    client_email: str = Field(default="", max_length=200)
+    approved_codes: List[str] = Field(default_factory=list)
+    approval_note: str = Field(default="", max_length=2000)
+
+
+class FollowupGenerateRequest(BaseModel):
+    focus_note: str = Field(default="", max_length=1000)
+
+
+class TechStackRecommendation(BaseModel):
+    layer: str
+    recommended_tech: str
+    alternatives: List[str] = Field(default_factory=list)
+    rationale: str
+    requirement_codes: List[str] = Field(default_factory=list)
+
+
+class ArchitectureNode(BaseModel):
+    id: str
+    label: str
+    layer: str = "api"  # client | edge | api | data | external
+    tech: str = ""
+    description: str = ""
+
+
+class ArchitectureEdge(BaseModel):
+    source: str
+    target: str
+    protocol: str = "HTTPS / REST"
+    label: str = ""
+
+
+class DatabaseColumn(BaseModel):
+    name: str
+    data_type: str
+    constraints: str = ""
+    notes: str = ""
+
+
+class DatabaseTable(BaseModel):
+    name: str
+    purpose: str
+    related_requirement_codes: List[str] = Field(default_factory=list)
+    columns: List[DatabaseColumn] = Field(default_factory=list)
+    relationships: List[str] = Field(default_factory=list)
+
+
+class RoadmapTask(BaseModel):
+    id: str
+    title: str
+    description: str
+    related_requirement_codes: List[str] = Field(default_factory=list)
+    estimated_hours: int = Field(default=8, ge=1, le=500)
+    priority: PriorityLevel = PriorityLevel.MEDIUM
+    acceptance_criteria: str = ""
+
+
+class DevelopmentModule(BaseModel):
+    module_name: str
+    phase: str
+    objective: str
+    tasks: List[RoadmapTask] = Field(default_factory=list)
+    dependencies: List[str] = Field(default_factory=list)
+
+
+class MilestoneEstimate(BaseModel):
+    phase: str
+    title: str
+    duration_weeks: float = Field(default=1.0, ge=0.5, le=52.0)
+    deliverables: List[str] = Field(default_factory=list)
+    exit_criteria: str = ""
+
+
+class EffortEstimation(BaseModel):
+    overall_complexity: str = "Medium"  # Low | Medium | High | Very High
+    total_estimated_hours: int = 0
+    estimated_duration_weeks: float = 2.0
+    recommended_team: str = "2 Full-Stack Engineers, 1 QA/DevOps"
+    client_deadline_note: str = "Target deadline not specified by client; timeline reflects engineering effort only."
+    assumptions: List[str] = Field(default_factory=list)
+    milestones: List[MilestoneEstimate] = Field(default_factory=list)
+
+
+class ApiIntegrationSpec(BaseModel):
+    name: str
+    category: str
+    direction: str = "Outbound API"  # Internal REST | Outbound API | Webhook | Event Stream
+    purpose: str
+    auth_method: str = "API Key / OAuth2"
+    endpoints_or_events: List[str] = Field(default_factory=list)
+    related_requirement_codes: List[str] = Field(default_factory=list)
+    is_blocking_decision: bool = False
+
+
+class TechnicalFeasibilityItem(BaseModel):
+    area: str
+    severity: PriorityLevel = PriorityLevel.MEDIUM
+    challenge: str
+    impact: str
+    mitigation: str
+    prerequisite_decision: str = ""
+
+
+class DevelopmentReadinessReport(BaseModel):
+    readiness_status: str = "Conditional — Pending Clarifications"
+    readiness_score: int = 0
+    confirmed_count: int = 0
+    approved_count: int = 0
+    unresolved_blockers_count: int = 0
+    executive_summary: str = ""
+    approved_requirements_summary: List[str] = Field(default_factory=list)
+    pre_dev_checklist: List[str] = Field(default_factory=list)
+    blocking_decisions: List[str] = Field(default_factory=list)
+
+
+class ProjectBlueprint(BaseModel):
+    project_id: str
+    project_name: str
+    domain_summary: str = ""
+    tech_stack: List[TechStackRecommendation] = Field(default_factory=list)
+    architecture_nodes: List[ArchitectureNode] = Field(default_factory=list)
+    architecture_edges: List[ArchitectureEdge] = Field(default_factory=list)
+    architecture_mermaid: str = ""
+    database_tables: List[DatabaseTable] = Field(default_factory=list)
+    er_mermaid: str = ""
+    modules: List[DevelopmentModule] = Field(default_factory=list)
+    effort: EffortEstimation = Field(default_factory=EffortEstimation)
+    api_integrations: List[ApiIntegrationSpec] = Field(default_factory=list)
+    feasibility: List[TechnicalFeasibilityItem] = Field(default_factory=list)
+    readiness_report: DevelopmentReadinessReport = Field(default_factory=DevelopmentReadinessReport)
+    generated_at: str = ""
+    model_used: str = ""
+
+
+class BlueprintGenerateRequest(BaseModel):
+    preferred_stack: str = Field(default="", max_length=300)
+    team_size: int = Field(default=3, ge=1, le=25)
+    focus_notes: str = Field(default="", max_length=1000)
+
+
+class BlueprintExportRequest(BaseModel):
+    format: str = Field(default="pdf", pattern="^(pdf|markdown|json)$")

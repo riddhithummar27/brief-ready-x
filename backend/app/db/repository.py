@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import secrets
 import sqlite3
 import uuid
@@ -35,6 +36,7 @@ from app.schemas.analysis import (
     RiskItem,
     StructuredAnalysisOutput,
 )
+from app.services.collaboration_service import detect_scope_changes_from_answers
 from app.services.analysis_pipeline import (
     build_agent_council_report,
     compute_completeness_report,
@@ -266,8 +268,6 @@ class BriefRepository:
             )
 
     def _assert_access(self, project: Dict[str, Any], actor: dict) -> None:
-        if project.get("is_demo"):
-            return
         if actor.get("user_id") and project.get("user_id") == actor.get("user_id"):
             return
         if project.get("owner_session_id") == actor.get("session_id"):
@@ -700,8 +700,7 @@ class BriefRepository:
             rows = query.execute().data or []
             visible = [
                 r for r in rows
-                if r.get("is_demo")
-                or (actor.get("user_id") and r.get("user_id") == actor.get("user_id"))
+                if (actor.get("user_id") and r.get("user_id") == actor.get("user_id"))
                 or r.get("owner_session_id") == actor["session_id"]
             ]
             return self._enrich_projects_summary(visible)
@@ -709,13 +708,13 @@ class BriefRepository:
         with self._conn() as conn:
             if actor.get("user_id"):
                 rows = conn.execute(
-                    """SELECT * FROM projects WHERE owner_session_id = ? OR user_id = ? OR is_demo = 1
+                    """SELECT * FROM projects WHERE owner_session_id = ? OR user_id = ?
                        ORDER BY updated_at DESC""",
                     (actor["session_id"], actor["user_id"]),
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    """SELECT * FROM projects WHERE owner_session_id = ? OR is_demo = 1
+                    """SELECT * FROM projects WHERE owner_session_id = ?
                        ORDER BY updated_at DESC""",
                     (actor["session_id"],),
                 ).fetchall()
@@ -758,6 +757,10 @@ class BriefRepository:
                 self._supabase.table("brief_versions").select("*").eq("project_id", project_id)
                 .order("version_number", desc=True).execute().data or []
             )
+            acts = (
+                self._supabase.table("project_activity").select("*").eq("project_id", project_id)
+                .order("created_at", desc=True).limit(60).execute().data or []
+            )
         else:
             with self._conn() as conn:
                 req_meta_rows = conn.execute(
@@ -799,6 +802,15 @@ class BriefRepository:
                     for k in ("brief_snapshot", "requirements_snapshot"):
                         if isinstance(v.get(k), str):
                             v[k] = json.loads(v[k])
+                acts = [
+                    dict(r)
+                    for r in conn.execute(
+                        "SELECT * FROM project_activity WHERE project_id = ? ORDER BY created_at DESC LIMIT 60",
+                        (project_id,),
+                    ).fetchall()
+                ]
+                for a in acts:
+                    a["is_read"] = bool(a.get("is_read"))
 
         ev_by_req: Dict[str, List[Dict[str, Any]]] = {}
         for e in evs:
@@ -812,6 +824,9 @@ class BriefRepository:
         if not agent_council:
             agent_council = self._compute_agent_council_from_rows(proj, reqs, delivs, qs, risks, deps, (latest_ana or {}).get("stage_timings") or {})
 
+        collab_raw = (proj.get("completeness_breakdown") or {}).get("collaboration") or {}
+        collab_state = self._merge_collab_defaults(collab_raw, qs)
+        blueprint_raw = (proj.get("completeness_breakdown") or {}).get("blueprint")
         return {
             "project": proj,
             "original_request": req_meta[0] if req_meta else None,
@@ -823,7 +838,35 @@ class BriefRepository:
             "dependencies": deps,
             "versions": vers,
             "agent_council": agent_council,
+            "activity": acts,
+            "collaboration": collab_state,
+            "blueprint": blueprint_raw if isinstance(blueprint_raw, dict) else None,
         }
+
+    def _merge_collab_defaults(self, raw: Dict[str, Any], qs: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+        merged = {
+            "client_email": str(raw.get("client_email") or ""),
+            "client_name": str(raw.get("client_name") or ""),
+            "reminder_hours": int(raw.get("reminder_hours") or 48),
+            "auto_followup_enabled": bool(raw.get("auto_followup_enabled", True)),
+            "last_sent_at": raw.get("last_sent_at"),
+            "next_followup_at": raw.get("next_followup_at"),
+            "followup_count": int(raw.get("followup_count") or 0),
+            "email_history": list(raw.get("email_history") or []),
+            "approved_requirement_codes": list(raw.get("approved_requirement_codes") or []),
+            "approved_by_client_at": raw.get("approved_by_client_at"),
+            "client_approval_note": str(raw.get("client_approval_note") or ""),
+        }
+        next_at = merged.get("next_followup_at")
+        open_q = any(q.get("status") != "answered" for q in (qs or []))
+        followup_due = False
+        if merged["auto_followup_enabled"] and next_at and open_q:
+            try:
+                followup_due = datetime.now(timezone.utc) >= datetime.fromisoformat(str(next_at).replace("Z", "+00:00"))
+            except Exception:
+                followup_due = False
+        merged["followup_due"] = followup_due
+        return merged
 
     def _compute_agent_council_from_rows(
         self,
@@ -1086,13 +1129,20 @@ class BriefRepository:
         deps = [DependencyItem(**{k: dp[k] for k in ("id", "source_node", "target_node", "dependency_type", "origin", "explanation", "is_blocker") if k in dp}) for dp in detail.get("dependencies", [])]
 
         report = compute_completeness_report(bucket, delivs, qs, rks, deps)
+        breakdown = report.model_dump()
+        existing_collab = (detail["project"].get("completeness_breakdown") or {}).get("collaboration")
+        if isinstance(existing_collab, dict):
+            breakdown["collaboration"] = existing_collab
+        existing_blueprint = (detail["project"].get("completeness_breakdown") or {}).get("blueprint")
+        if isinstance(existing_blueprint, dict):
+            breakdown["blueprint"] = existing_blueprint
         now = _utc_now()
         if self.use_supabase:
             self._supabase.table("projects").update(
                 {
                     "completeness_score": report.score,
                     "completeness_explanation": report.explanation,
-                    "completeness_breakdown": report.model_dump(),
+                    "completeness_breakdown": breakdown,
                     "updated_at": now,
                 }
             ).eq("id", project_id).execute()
@@ -1101,7 +1151,7 @@ class BriefRepository:
                 conn.execute(
                     """UPDATE projects SET completeness_score = ?, completeness_explanation = ?,
                        completeness_breakdown = ?, updated_at = ? WHERE id = ?""",
-                    (report.score, report.explanation, json.dumps(report.model_dump()), now, project_id),
+                    (report.score, report.explanation, json.dumps(breakdown), now, project_id),
                 )
 
     def add_activity(self, project_id: str, actor: dict, event_type: str, title: str, detail: str = "", severity: str = "info") -> None:
@@ -1376,13 +1426,244 @@ class BriefRepository:
         clean = {k: v for k, v in updates.items() if v is not None}
         clean["updated_at"] = _utc_now()
         if self.use_supabase:
-            return self._supabase.table("client_questions").update(clean).eq("id", question_id).execute().data[0]
-        set_clause = ", ".join(f"{k} = ?" for k in clean.keys())
-        with self._conn() as conn:
-            conn.execute(f"UPDATE client_questions SET {set_clause} WHERE id = ?", (*clean.values(), question_id))
-            updated = dict(conn.execute("SELECT * FROM client_questions WHERE id = ?", (question_id,)).fetchone())
-        self._recompute_project_completeness(row["project_id"], actor)
+            updated = self._supabase.table("client_questions").update(clean).eq("id", question_id).execute().data[0]
+        else:
+            set_clause = ", ".join(f"{k} = ?" for k in clean.keys())
+            with self._conn() as conn:
+                conn.execute(f"UPDATE client_questions SET {set_clause} WHERE id = ?", (*clean.values(), question_id))
+                updated = dict(conn.execute("SELECT * FROM client_questions WHERE id = ?", (question_id,)).fetchone())
+
+        ans_text = str(clean.get("client_answer") or "").strip()
+        if ans_text and updated.get("status") == "answered":
+            self._apply_answers_and_scope_alerts(row["project_id"], actor, [(updated, ans_text)], trigger_regenerate=False)
+        else:
+            self._recompute_project_completeness(row["project_id"], actor)
         return updated
+
+    def update_collaboration_state(self, project_id: str, actor: dict, updates: Dict[str, Any]) -> Dict[str, Any]:
+        proj = self.get_project_raw(project_id, actor)
+        breakdown = dict(proj.get("completeness_breakdown") or {})
+        collab = self._merge_collab_defaults(breakdown.get("collaboration") or {})
+        for k in ("client_email", "client_name", "reminder_hours", "auto_followup_enabled", "last_sent_at", "next_followup_at", "followup_count", "email_history", "approved_requirement_codes", "approved_by_client_at", "client_approval_note"):
+            if k in updates and updates[k] is not None:
+                collab[k] = updates[k]
+        breakdown["collaboration"] = collab
+        now = _utc_now()
+        if self.use_supabase:
+            self._supabase.table("projects").update({"completeness_breakdown": breakdown, "updated_at": now}).eq("id", project_id).execute()
+        else:
+            with self._conn() as conn:
+                conn.execute(
+                    "UPDATE projects SET completeness_breakdown = ?, updated_at = ? WHERE id = ?",
+                    (json.dumps(breakdown), now, project_id),
+                )
+        return collab
+
+    def save_project_blueprint(self, project_id: str, actor: dict, blueprint: Dict[str, Any]) -> Dict[str, Any]:
+        proj = self.get_project_raw(project_id, actor)
+        breakdown = dict(proj.get("completeness_breakdown") or {})
+        breakdown["blueprint"] = blueprint
+        now = _utc_now()
+        if self.use_supabase:
+            self._supabase.table("projects").update({"completeness_breakdown": breakdown, "updated_at": now}).eq("id", project_id).execute()
+        else:
+            with self._conn() as conn:
+                conn.execute(
+                    "UPDATE projects SET completeness_breakdown = ?, updated_at = ? WHERE id = ?",
+                    (json.dumps(breakdown), now, project_id),
+                )
+        self.add_activity(
+            project_id=project_id,
+            actor=actor,
+            event_type="blueprint_generated",
+            title="Generated Technical Blueprint & Roadmap",
+            detail=(
+                f"{len(blueprint.get('tech_stack') or [])} stack layers, "
+                f"{len(blueprint.get('database_tables') or [])} DB tables, "
+                f"{blueprint.get('effort', {}).get('total_estimated_hours', 0)} est. hours."
+            ),
+            severity="success",
+        )
+        return blueprint
+
+    def record_email_outreach(
+        self,
+        project_id: str,
+        actor: dict,
+        client_email: str,
+        client_name: str,
+        mode: str,
+        subject: str,
+        delivery_result: Dict[str, Any],
+        reminder_hours: int,
+        auto_followup_enabled: bool,
+        unanswered_count: int,
+    ) -> Dict[str, Any]:
+        proj = self.get_project_raw(project_id, actor)
+        breakdown = dict(proj.get("completeness_breakdown") or {})
+        collab = self._merge_collab_defaults(breakdown.get("collaboration") or {})
+        now_dt = datetime.now(timezone.utc)
+        now = now_dt.isoformat()
+        sent = bool(delivery_result.get("sent"))
+        next_at = (now_dt + timedelta(hours=reminder_hours)).isoformat() if (auto_followup_enabled and unanswered_count > 0) else None
+
+        history = list(collab.get("email_history") or [])
+        history.insert(0, {
+            "id": _new_uuid(),
+            "mode": mode,
+            "recipient": client_email,
+            "subject": subject,
+            "sent": sent,
+            "delivery_status": delivery_result.get("delivery_status", "unknown"),
+            "provider": delivery_result.get("provider", "none"),
+            "unanswered_count": unanswered_count,
+            "sent_at": now,
+        })
+        collab.update({
+            "client_email": client_email,
+            "client_name": client_name,
+            "reminder_hours": reminder_hours,
+            "auto_followup_enabled": auto_followup_enabled,
+            "last_sent_at": now if sent else collab.get("last_sent_at"),
+            "next_followup_at": next_at,
+            "followup_count": int(collab.get("followup_count") or 0) + (1 if (sent and mode == "followup") else 0),
+            "email_history": history[:20],
+        })
+        updated_collab = self.update_collaboration_state(project_id, actor, collab)
+
+        # Mark pending questions as 'sent' when dispatched via real SMTP
+        if sent:
+            if self.use_supabase:
+                self._supabase.table("client_questions").update({"status": "sent", "updated_at": now}).eq("project_id", project_id).eq("status", "pending").execute()
+            else:
+                with self._conn() as conn:
+                    conn.execute(
+                        "UPDATE client_questions SET status = 'sent', updated_at = ? WHERE project_id = ? AND status = 'pending'",
+                        (now, project_id),
+                    )
+            event_type = "followup_email_sent" if mode == "followup" else "client_email_sent"
+            title = f"{'Follow-up reminder' if mode == 'followup' else 'Clarification email'} sent to {client_email}"
+            self.add_activity(project_id, actor, event_type, title, f"Subject: {subject} ({unanswered_count} open questions)", "info")
+        else:
+            self.add_activity(project_id, actor, "client_email_drafted", f"Prepared clarification email for {client_email}", f"Subject: {subject} (SMTP not configured)", "info")
+        return updated_collab
+
+    def _insert_scope_alert_risk(self, project_id: str, actor: dict, alert: Dict[str, Any]) -> None:
+        now = _utc_now()
+        rid = _new_uuid()
+        row = {
+            "id": rid,
+            "project_id": project_id,
+            "name": alert["name"],
+            "category": alert.get("category", "scope_expansion"),
+            "severity": alert.get("severity", "high"),
+            "reason": alert.get("reason", ""),
+            "potential_impact": alert.get("potential_impact", ""),
+            "recommended_action": alert.get("recommended_action", ""),
+            "related_requirement_code": alert.get("related_requirement_code"),
+            "is_source_supported": bool(alert.get("is_source_supported", True)),
+            "status": "open",
+            "created_at": now,
+            "updated_at": now,
+        }
+        if self.use_supabase:
+            existing = self._supabase.table("risks").select("name").eq("project_id", project_id).execute().data or []
+            if any(r.get("name") == row["name"] for r in existing):
+                return
+            self._supabase.table("risks").insert(row).execute()
+        else:
+            with self._conn() as conn:
+                existing = conn.execute("SELECT name FROM risks WHERE project_id = ?", (project_id,)).fetchall()
+                if any(r["name"] == row["name"] for r in existing):
+                    return
+                conn.execute(
+                    """INSERT INTO risks (id, project_id, name, category, severity, reason, potential_impact,
+                       recommended_action, related_requirement_code, is_source_supported, status, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        rid, project_id, row["name"], row["category"], row["severity"], row["reason"],
+                        row["potential_impact"], row["recommended_action"], row["related_requirement_code"],
+                        int(row["is_source_supported"]), row["status"], now, now,
+                    ),
+                )
+
+    def _apply_answers_and_scope_alerts(
+        self,
+        project_id: str,
+        actor: dict,
+        answered_pairs: List[tuple[Dict[str, Any], str]],
+        trigger_regenerate: bool = True,
+    ) -> Dict[str, Any]:
+        detail = self.get_project_detail(project_id, actor)
+        reqs = detail["requirements"]
+        orig_text = (detail.get("original_request") or {}).get("raw_text") or ""
+        updated_requirements_count = 0
+
+        for q_obj, ans in answered_pairs:
+            rel_code = (q_obj.get("related_requirement_code") or "").strip().upper()
+            matched_req = None
+            if rel_code:
+                matched_req = next((r for r in reqs if (r.get("code") or "").strip().upper() == rel_code), None)
+            if matched_req is None:
+                # Auto-link by keyword overlap if no explicit code was attached
+                q_words = {w for w in re.findall(r"[a-z0-9]{4,}", (q_obj.get("question_text") or "").lower())}
+                best_score = 0
+                for r in reqs:
+                    if r.get("status") == "resolved":
+                        continue
+                    r_words = {w for w in re.findall(r"[a-z0-9]{4,}", f"{r.get('title', '')} {r.get('description', '')}".lower())}
+                    ov = len(q_words & r_words)
+                    if ov > best_score and ov >= 2:
+                        best_score = ov
+                        matched_req = r
+
+            if matched_req is not None:
+                next_cls = (
+                    "confirmed"
+                    if matched_req.get("classification") in ("unclear", "missing")
+                    else matched_req.get("classification", "confirmed")
+                )
+                self.update_requirement(
+                    matched_req["id"],
+                    actor,
+                    {
+                        "status": "resolved",
+                        "classification": next_cls,
+                        "clarification": f"Client answered: {ans}",
+                    },
+                )
+                updated_requirements_count += 1
+            self.add_activity(
+                project_id,
+                actor,
+                "client_answer_recorded",
+                f"Client answered: {(q_obj.get('question_text') or '')[:70]}",
+                f"Response: {ans[:220]}" + (f" (Linked {matched_req['code']})" if matched_req else ""),
+                "info",
+            )
+
+        scope_alerts = detect_scope_changes_from_answers(orig_text, answered_pairs)
+        for alert in scope_alerts:
+            self._insert_scope_alert_risk(project_id, actor, alert)
+            self.add_activity(project_id, actor, "scope_change_detected", alert["name"], alert["reason"], "warning")
+
+        self._recompute_project_completeness(project_id, actor)
+        completeness_score = None
+        brief_regenerated = False
+        if trigger_regenerate:
+            updated_proj = self.regenerate_brief(project_id, actor)
+            completeness_score = updated_proj.get("completeness_score")
+            brief_regenerated = True
+        else:
+            refreshed = self.get_project_raw(project_id, actor)
+            completeness_score = refreshed.get("completeness_score")
+
+        return {
+            "updated_requirements_count": updated_requirements_count,
+            "scope_change_alerts": scope_alerts,
+            "completeness_score": completeness_score,
+            "brief_regenerated": brief_regenerated,
+        }
 
     def delete_question(self, question_id: str, actor: dict) -> None:
         if self.use_supabase:
@@ -1403,24 +1684,27 @@ class BriefRepository:
         self._recompute_project_completeness(pid, actor)
 
     def get_public_clarification_bundle(self, project_id: str) -> Dict[str, Any]:
-        """Return ONLY public-safe clarification data (never raw private emails/internal notes)."""
+        """Return ONLY public-safe clarification & requirement-approval data (never raw private emails/internal risks)."""
         if self.use_supabase:
-            res = self._supabase.table("projects").select("id,name,category,updated_at").eq("id", project_id).execute()
+            res = self._supabase.table("projects").select("id,name,category,completeness_breakdown,updated_at").eq("id", project_id).execute()
             if not res.data:
                 raise HTTPException(status_code=404, detail="Clarification link not found.")
             proj = res.data[0]
             qs = self._supabase.table("client_questions").select(
                 "id,question_text,reason,related_requirement_code,priority,expected_response_type,status,client_answer"
             ).eq("project_id", project_id).execute().data or []
+            reqs = self._supabase.table("requirements").select(
+                "code,title,description,classification,priority,status,clarification"
+            ).eq("project_id", project_id).order("code").execute().data or []
         else:
             with self._conn() as conn:
                 p_row = conn.execute(
-                    "SELECT id, name, category, updated_at FROM projects WHERE id = ?",
+                    "SELECT id, name, category, completeness_breakdown, updated_at FROM projects WHERE id = ?",
                     (project_id,),
                 ).fetchone()
                 if not p_row:
                     raise HTTPException(status_code=404, detail="Clarification link not found.")
-                proj = dict(p_row)
+                proj = self._parse_project_row(p_row)
                 qs = [
                     dict(r)
                     for r in conn.execute(
@@ -1430,11 +1714,93 @@ class BriefRepository:
                         (project_id,),
                     ).fetchall()
                 ]
+                reqs = [
+                    dict(r)
+                    for r in conn.execute(
+                        """SELECT code, title, description, classification, priority, status, clarification
+                           FROM requirements WHERE project_id = ? ORDER BY code""",
+                        (project_id,),
+                    ).fetchall()
+                ]
+
+        collab = (proj.get("completeness_breakdown") or {}).get("collaboration") or {}
+        reviewable_reqs = [
+            r for r in reqs
+            if r.get("classification") in ("confirmed", "unclear") or r.get("status") == "resolved"
+        ]
         return {
             "project_id": proj["id"],
             "project_name": proj["name"],
             "category": proj["category"],
             "questions": qs,
+            "requirements_for_approval": reviewable_reqs,
+            "approved_requirement_codes": list(collab.get("approved_requirement_codes") or []),
+            "approved_by_client_at": collab.get("approved_by_client_at"),
+        }
+
+    def approve_public_requirements(
+        self,
+        project_id: str,
+        approved_codes: List[str],
+        client_name: str = "",
+        client_email: str = "",
+        approval_note: str = "",
+    ) -> Dict[str, Any]:
+        if self.use_supabase:
+            res = self._supabase.table("projects").select("id,owner_session_id,user_id").eq("id", project_id).execute()
+            proj_meta = res.data[0] if res.data else None
+        else:
+            with self._conn() as conn:
+                row = conn.execute("SELECT id, owner_session_id, user_id FROM projects WHERE id = ?", (project_id,)).fetchone()
+                proj_meta = dict(row) if row else None
+        if not proj_meta:
+            raise HTTPException(status_code=404, detail="Clarification link not found.")
+
+        owner_actor = {
+            "session_id": proj_meta.get("owner_session_id") or "",
+            "user_id": proj_meta.get("user_id"),
+            "authenticated": False,
+        }
+        now = _utc_now()
+        clean_codes = sorted({c.strip().upper() for c in approved_codes if c.strip()})
+        self.update_collaboration_state(
+            project_id,
+            owner_actor,
+            {
+                "approved_requirement_codes": clean_codes,
+                "approved_by_client_at": now,
+                "client_approval_note": approval_note.strip(),
+            },
+        )
+        # Mark explicitly approved items as resolved if still open/confirmed
+        detail = self.get_project_detail(project_id, owner_actor)
+        for r in detail["requirements"]:
+            if (r.get("code") or "").upper() in clean_codes and r.get("status") != "resolved":
+                self.update_requirement(
+                    r["id"],
+                    owner_actor,
+                    {
+                        "status": "resolved",
+                        "classification": "confirmed" if r.get("classification") in ("unclear", "missing") else r.get("classification", "confirmed"),
+                        "clarification": r.get("clarification") or f"Approved by client ({client_name or client_email or 'Portal Sign-Off'}).",
+                    },
+                )
+        who = client_name.strip() or client_email.strip() or "Client stakeholder"
+        self.add_activity(
+            project_id,
+            owner_actor,
+            "requirement_approved",
+            f"{who} approved {len(clean_codes)} requirement(s)",
+            f"Approved codes: {', '.join(clean_codes[:10])}" + (f" • Note: {approval_note}" if approval_note.strip() else ""),
+            "info",
+        )
+        updated_proj = self.regenerate_brief(project_id, owner_actor)
+        return {
+            "approved_count": len(clean_codes),
+            "approved_requirement_codes": clean_codes,
+            "approved_by_client_at": now,
+            "completeness_score": updated_proj.get("completeness_score"),
+            **self.get_public_clarification_bundle(project_id),
         }
 
     def submit_public_clarification_answers(self, project_id: str, answers: List[Dict[str, str]]) -> Dict[str, Any]:
@@ -1487,43 +1853,20 @@ class BriefRepository:
         updated_requirements_count = 0
         completeness_score = None
         brief_regenerated = False
+        scope_alerts: List[Dict[str, Any]] = []
         if updated_count > 0 and proj_meta:
-            # Auto-update linked requirements based on the client's submitted answers
-            detail = self.get_project_detail(project_id, owner_actor)
-            reqs = detail["requirements"]
-            for q_obj, ans in answered_pairs:
-                rel_code = (q_obj.get("related_requirement_code") or "").strip().upper()
-                if not rel_code:
-                    continue
-                for r in reqs:
-                    if (r.get("code") or "").strip().upper() == rel_code:
-                        next_cls = (
-                            "confirmed"
-                            if r.get("classification") in ("unclear", "missing")
-                            else r.get("classification", "confirmed")
-                        )
-                        self.update_requirement(
-                            r["id"],
-                            owner_actor,
-                            {
-                                "status": "resolved",
-                                "classification": next_cls,
-                                "clarification": f"Client answered: {ans}",
-                            },
-                        )
-                        updated_requirements_count += 1
-                        break
-
-            self._recompute_project_completeness(project_id, owner_actor)
-            updated_proj = self.regenerate_brief(project_id, owner_actor)
-            completeness_score = updated_proj.get("completeness_score")
-            brief_regenerated = True
+            sync_res = self._apply_answers_and_scope_alerts(project_id, owner_actor, answered_pairs, trigger_regenerate=True)
+            updated_requirements_count = sync_res["updated_requirements_count"]
+            scope_alerts = sync_res["scope_change_alerts"]
+            completeness_score = sync_res["completeness_score"]
+            brief_regenerated = sync_res["brief_regenerated"]
 
         return {
             "updated_count": updated_count,
             "updated_requirements_count": updated_requirements_count,
             "brief_regenerated": brief_regenerated,
             "completeness_score": completeness_score,
+            "scope_change_alerts": scope_alerts,
             **self.get_public_clarification_bundle(project_id),
         }
 

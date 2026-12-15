@@ -81,7 +81,7 @@ def _verify_and_calibrate_impact(
         real_quote = ""
         if isinstance(ev_list, list) and ev_list:
             first_ev = ev_list[0]
-            if isinstance(first_ev, dict):
+            if isinstance(first_ev, dict) and first_ev.get("verified_in_source") and first_ev.get("start_offset") is not None:
                 real_quote = str(first_ev.get("quote") or "").strip()
 
         impact_type = str(item.get("impact_type") or "extends").strip().lower()
@@ -108,7 +108,7 @@ def _verify_and_calibrate_impact(
             ev_list = real_req.get("evidence") or []
             real_quote = (
                 str(ev_list[0].get("quote") or "").strip()
-                if isinstance(ev_list, list) and ev_list and isinstance(ev_list[0], dict)
+                if isinstance(ev_list, list) and ev_list and isinstance(ev_list[0], dict) and ev_list[0].get("verified_in_source") and ev_list[0].get("start_offset") is not None
                 else ""
             )
             verified_affected.insert(
@@ -218,6 +218,7 @@ def _verify_and_calibrate_impact(
         delta_int = 0
     delta_int = max(-40, min(40, delta_int))
     projected_score = max(0, min(100, current_score + delta_int))
+    delta_int = projected_score - current_score
     comp_sign = "+" if delta_int > 0 else ""
     completeness_impact = {
         "current_score": current_score,
@@ -316,7 +317,7 @@ def _verify_and_calibrate_impact(
             "analyzed_requirements_count": len(req_by_code),
             "verified_requirement_refs": sorted(seen_codes),
             "dropped_unverified_refs": dropped_unverified_refs,
-            "math_verified": True,
+            "math_verified": bool(cleaned_breakdown),
             "breakdown_sum_days": f"{_fmt_days(total_min)}-{_fmt_days(total_max)}",
             "breakdown_sum_points": total_sp,
             "answered_questions_checked": len(answered_keys),

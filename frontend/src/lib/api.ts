@@ -4,13 +4,17 @@ import type {
   BriefVersionRecord,
   ChatMessageRecord,
   ClientQuestionRecord,
+  CollaborationState,
   DeliverableRecord,
   NotificationRecord,
+  ProjectBlueprint,
   ProjectDetail,
   ProjectSummary,
   ProposedAction,
+  PublicRequirementReviewItem,
   RequirementRecord,
   RiskRecord,
+  ScopeChangeAlert,
 } from "@/types/brief";
 
 function resolveApiUrl(path: string): string {
@@ -65,12 +69,16 @@ async function request<T>(path: string, init: RequestInit = {}, isFormData = fal
   });
   if (!res.ok) {
     let msg = `Request failed (${res.status})`;
+    const text = await res.text();
     try {
-      const data = await res.json();
-      msg = data.detail || data.message || msg;
+      const data = JSON.parse(text);
+      const detail = data.detail || data.message;
+      if (typeof detail === "string") msg = detail;
+      else if (Array.isArray(detail)) {
+        msg = detail.map((item: { msg?: string }) => item.msg || "Invalid input").join("; ");
+      }
     } catch {
-      const txt = await res.text();
-      if (txt) msg = txt;
+      if (text) msg = text;
     }
     throw new ApiError(msg, res.status);
   }
@@ -120,8 +128,17 @@ export const api = {
     requestText: string;
     additionalContext?: string;
     analysisDepth?: string;
+    clientEmail?: string;
+    customEmailNote?: string;
+    customEmailSubject?: string;
+    portalBaseUrl?: string;
+    sendClientEmail?: boolean;
     file?: File | null;
   }): Promise<ProjectDetail> => {
+    const portalBase =
+      payload.portalBaseUrl ||
+      (typeof window !== "undefined" ? window.location.origin : "http://localhost:3000");
+
     if (payload.file) {
       const form = new FormData();
       form.append("project_name", payload.projectName);
@@ -129,6 +146,11 @@ export const api = {
       form.append("request_text", payload.requestText);
       form.append("additional_context", payload.additionalContext || "");
       form.append("analysis_depth", payload.analysisDepth || "standard");
+      form.append("client_email", payload.clientEmail || "");
+      form.append("custom_email_note", payload.customEmailNote || "");
+      form.append("custom_email_subject", payload.customEmailSubject || "");
+      form.append("portal_base_url", portalBase);
+      form.append("send_client_email", String(Boolean(payload.sendClientEmail)));
       form.append("file", payload.file);
       return request<ProjectDetail>("/api/analyze", { method: "POST", body: form }, true);
     }
@@ -140,6 +162,11 @@ export const api = {
         request_text: payload.requestText,
         additional_context: payload.additionalContext || "",
         analysis_depth: payload.analysisDepth || "standard",
+        client_email: payload.clientEmail || "",
+        custom_email_note: payload.customEmailNote || "",
+        custom_email_subject: payload.customEmailSubject || "",
+        portal_base_url: portalBase,
+        send_client_email: Boolean(payload.sendClientEmail),
       }),
     });
   },
@@ -197,6 +224,9 @@ export const api = {
       project_name: string;
       category: string;
       questions: ClientQuestionRecord[];
+      requirements_for_approval?: PublicRequirementReviewItem[];
+      approved_requirement_codes?: string[];
+      approved_by_client_at?: string | null;
     }>(`/api/public/clarify/${token}`),
 
   submitPublicClarification: (
@@ -208,14 +238,138 @@ export const api = {
       updated_requirements_count?: number;
       brief_regenerated?: boolean;
       completeness_score?: number | null;
+      scope_change_alerts?: ScopeChangeAlert[];
       project_id: string;
       project_name: string;
       category: string;
       questions: ClientQuestionRecord[];
+      requirements_for_approval?: PublicRequirementReviewItem[];
+      approved_requirement_codes?: string[];
+      approved_by_client_at?: string | null;
     }>(`/api/public/clarify/${token}/submit`, {
       method: "POST",
       body: JSON.stringify({ answers }),
     }),
+
+  approvePublicRequirements: (
+    token: string,
+    body: {
+      client_name?: string;
+      client_email?: string;
+      approved_codes: string[];
+      approval_note?: string;
+    }
+  ) =>
+    request<{
+      approved_count: number;
+      approved_requirement_codes: string[];
+      approved_by_client_at?: string | null;
+      completeness_score?: number | null;
+      questions: ClientQuestionRecord[];
+      requirements_for_approval?: PublicRequirementReviewItem[];
+    }>(`/api/public/clarify/${token}/approve`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  getCollaboration: (projectId: string) =>
+    request<{
+      collaboration: CollaborationState;
+      activity: NotificationRecord[];
+      smtp_status: {
+        configured: boolean;
+        host: string;
+        port: number;
+        from_addr: string;
+        user_masked: string;
+      };
+    }>(`/api/projects/${projectId}/collaboration`),
+
+  updateCollaboration: (
+    projectId: string,
+    body: Partial<{
+      client_email: string;
+      client_name: string;
+      reminder_hours: number;
+      auto_followup_enabled: boolean;
+    }>
+  ) =>
+    request<{ collaboration: CollaborationState }>(`/api/projects/${projectId}/collaboration`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+
+  composeClarificationEmail: (
+    projectId: string,
+    body: {
+      client_email: string;
+      client_name?: string;
+      mode?: "initial" | "followup";
+      portal_base_url?: string;
+      custom_note?: string;
+    }
+  ) =>
+    request<{
+      subject: string;
+      body_text: string;
+      body_html: string;
+      share_url: string;
+      mailto_url: string;
+      smtp_configured: boolean;
+      unanswered_count: number;
+      missing_count: number;
+      contradictions_count: number;
+      answered_count: number;
+    }>(`/api/projects/${projectId}/collaboration/compose-email`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  sendClarificationEmail: (
+    projectId: string,
+    body: {
+      client_email: string;
+      client_name?: string;
+      subject?: string;
+      body_text?: string;
+      body_html?: string;
+      mode?: "initial" | "followup";
+      reminder_hours?: number;
+      auto_followup_enabled?: boolean;
+      portal_base_url?: string;
+      custom_note?: string;
+      smtp_override?: {
+        smtp_host?: string;
+        smtp_port?: number;
+        smtp_user?: string;
+        smtp_pass?: string;
+        smtp_from?: string;
+      };
+    }
+  ) =>
+    request<{
+      sent: boolean;
+      delivery_status: string;
+      provider: string;
+      mailto_url: string;
+      message: string;
+      share_url: string;
+      subject: string;
+      body_text: string;
+      collaboration: CollaborationState;
+    }>(`/api/projects/${projectId}/collaboration/send-email`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  generateFollowupQuestions: (projectId: string, focusNote?: string) =>
+    request<{ added_count: number; questions: ClientQuestionRecord[] }>(
+      `/api/projects/${projectId}/collaboration/followup-questions`,
+      {
+        method: "POST",
+        body: JSON.stringify({ focus_note: focusNote || "" }),
+      }
+    ),
 
   regenerateBrief: (projectId: string) =>
     request<{ project: ProjectSummary }>(`/api/projects/${projectId}/brief/regenerate`, {
@@ -426,5 +580,44 @@ export const api = {
       textPreview = await blob.text();
     }
     return { blob, filename, textPreview };
+  },
+
+  getProjectBlueprint: (projectId: string) =>
+    request<{
+      project_id: string;
+      blueprint: ProjectBlueprint | null;
+      needs_generation: boolean;
+    }>(`/api/projects/${projectId}/blueprint`),
+
+  generateProjectBlueprint: (
+    projectId: string,
+    body?: { preferred_stack?: string; team_size?: number; focus_notes?: string }
+  ) =>
+    request<{ project_id: string; blueprint: ProjectBlueprint }>(
+      `/api/projects/${projectId}/blueprint/generate`,
+      {
+        method: "POST",
+        body: JSON.stringify(body || {}),
+      }
+    ),
+
+  exportBlueprintReport: async (
+    projectId: string,
+    format: "pdf" | "markdown" | "json"
+  ): Promise<{ blob: Blob; filename: string }> => {
+    const headers = await buildHeaders(false);
+    const res = await fetch(resolveApiUrl(`/api/projects/${projectId}/blueprint/export`), {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ format }),
+    });
+    if (!res.ok) {
+      throw new ApiError(`Blueprint export failed (${res.status})`, res.status);
+    }
+    const cd = res.headers.get("Content-Disposition") || "";
+    const match = /filename="?([^"]+)"?/i.exec(cd);
+    const ext = format === "markdown" ? "md" : format;
+    const filename = match ? match[1] : `blueprint-readiness-report.${ext}`;
+    return { blob: await res.blob(), filename };
   },
 };

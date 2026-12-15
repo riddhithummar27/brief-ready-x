@@ -15,6 +15,8 @@ import {
   FileEdit,
   GitBranch,
   HelpCircle,
+  Layers,
+  Mail,
   Plus,
   Search,
   ShieldAlert,
@@ -370,6 +372,24 @@ export function AnalysisWorkspace({
           <Button size="sm" variant="outline" onClick={handleDownloadQuestionsPdf}>
             <HelpCircle className="w-3.5 h-3.5 text-[#315EF5]" /> Questions PDF
           </Button>
+          <Link href={`/projects/${project.id}/send-mail`}>
+            <Button
+              size="sm"
+              variant="outline"
+              className="border-[#20A779]/50 text-[#006C4C] hover:bg-[#E6F7F1]"
+            >
+              <Mail className="w-3.5 h-3.5 text-[#20A779]" /> Send Mail
+            </Button>
+          </Link>
+          <Link href={`/projects/${project.id}/blueprint`}>
+            <Button
+              size="sm"
+              variant="outline"
+              className="border-[#315EF5]/50 text-[#315EF5] hover:bg-[#EAF0FF]"
+            >
+              <Layers className="w-3.5 h-3.5 text-[#315EF5]" /> Blueprint
+            </Button>
+          </Link>
           <Link href={`/projects/${project.id}/brief`}>
             <Button size="sm" variant="outline">
               <FileEdit className="w-3.5 h-3.5" /> Brief Editor

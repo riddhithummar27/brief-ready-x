@@ -307,7 +307,7 @@ describe("BriefReady X Frontend Flows", () => {
 
   it("shows Done (green), Running, and Queued sequentially across the 6 Multi-Agent Council steps", async () => {
     vi.useFakeTimers();
-    let resolveAnalysis: (val: { project: { id: string; name: string } }) => void = () => {};
+    let resolveAnalysis: (val: Awaited<ReturnType<typeof api.analyzeProject>>) => void = () => {};
     vi.mocked(api.analyzeProject).mockImplementationOnce(
       () =>
         new Promise((resolve) => {
@@ -361,7 +361,7 @@ describe("BriefReady X Frontend Flows", () => {
       expect(afterFirstTick[0].badgeClass).toContain("bg-[#E6F7F1]");
 
       await act(async () => {
-        resolveAnalysis({ project: { id: "proj-council", name: "Council Progress App" } });
+        resolveAnalysis({ project: { id: "proj-council", name: "Council Progress App" } } as Awaited<ReturnType<typeof api.analyzeProject>>);
       });
     } finally {
       vi.useRealTimers();
