@@ -821,6 +821,23 @@ export default function ProjectBlueprintPage({ params }: { params: { id: string 
                                     {c}
                                   </Badge>
                                 ))}
+                                {!roadmapDraft && (
+                                  <Badge
+                                    variant={
+                                      task.status === "complete"
+                                        ? "mint"
+                                        : task.status === "in_progress"
+                                          ? "blue"
+                                          : "neutral"
+                                    }
+                                  >
+                                    {task.status === "complete"
+                                      ? "COMPLETE"
+                                      : task.status === "in_progress"
+                                        ? "IN PROGRESS"
+                                        : "TO DO"}
+                                  </Badge>
+                                )}
                                 {roadmapDraft ? <label className="flex items-center gap-1 text-xs text-ink-secondary"><input aria-label={`Effort hours ${task.id}`} type="number" min="1" max="500" value={task.estimated_hours}
                                   onChange={(e) => setRoadmapDraft((prev) => prev && ({ ...prev, modules: prev.modules.map((item, ix) => ix === midx ? { ...item, tasks: item.tasks.map((t, ti) => ti === taskIndex ? { ...t, estimated_hours: Math.max(1, Number(e.target.value) || 1) } : t) } : item) }))}
                                   className="w-16 rounded border border-border bg-white px-1.5 py-1 text-xs text-ink" />h</label> : <Badge variant="neutral">{task.estimated_hours}h</Badge>}

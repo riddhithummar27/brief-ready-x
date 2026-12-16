@@ -430,7 +430,7 @@ describe("BriefReady X Frontend Flows", () => {
     await waitFor(() => {
       expect(api.submitPublicClarification).toHaveBeenCalledWith("tok-123", [
         { question_id: "q-1", client_answer: "Use Stripe Checkout." },
-      ]);
+      ], { client_name: "", client_email: "" });
       expect(screen.getByRole("button", { name: /Edit Response/i })).toBeInTheDocument();
       expect(screen.getByRole("button", { name: /Thank You/i })).toBeInTheDocument();
     });
