@@ -1173,12 +1173,11 @@ class BriefRepository:
 
         report = compute_completeness_report(bucket, delivs, qs, rks, deps)
         breakdown = report.model_dump()
-        existing_collab = (detail["project"].get("completeness_breakdown") or {}).get("collaboration")
-        if isinstance(existing_collab, dict):
-            breakdown["collaboration"] = existing_collab
-        existing_blueprint = (detail["project"].get("completeness_breakdown") or {}).get("blueprint")
-        if isinstance(existing_blueprint, dict):
-            breakdown["blueprint"] = existing_blueprint
+        existing_bd = detail["project"].get("completeness_breakdown") or {}
+        for preserved_key in ("collaboration", "blueprint", "share_links", "decision_history"):
+            val = existing_bd.get(preserved_key)
+            if val is not None:
+                breakdown[preserved_key] = val
         now = _utc_now()
         if self.use_supabase:
             self._supabase.table("projects").update(
