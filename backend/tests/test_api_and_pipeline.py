@@ -1302,6 +1302,26 @@ def test_client_collaboration_email_followup_approval_and_scope_alerts(client: T
     assert share_url in sent_messages[0].as_string()
     token = share_url.split("/clarify/")[-1]
 
+    # Also accept dotted HMAC share URLs (e.g., Supabase migration-003 fallback)
+    with patch("app.services.collaboration_service.smtplib.SMTP", FakeSMTP):
+        dotted_res = client.post(
+            f"/api/projects/{pid}/collaboration/send-email",
+            headers=headers,
+            json={
+                "client_email": "stakeholder@clientcorp.com",
+                "portal_base_url": "https://brief-ready-x.vercel.app",
+                "share_url": "https://brief-ready-x.vercel.app/clarify/OGQwMTA4ODUt.7577ab5fa534b8ff77ee",
+                "smtp_override": {
+                    "smtp_host": "smtp.gmail.com",
+                    "smtp_port": 587,
+                    "smtp_user": "dev@briefready.app",
+                    "smtp_pass": "app-password-demo",
+                },
+            },
+        )
+    assert dotted_res.status_code == 200
+    assert dotted_res.json()["sent"] is True
+
     # 4. Public portal bundle must NEVER leak client_email or email_history
     pub_get = client.get(f"/api/public/clarify/{token}")
     assert pub_get.status_code == 200

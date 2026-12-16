@@ -267,7 +267,7 @@ async def send_project_clarification_email(
     smtp_ready = bool(resolve_smtp_config(smtp_override_dict)["configured"])
     if body.share_url:
         parsed_share = urlsplit(body.share_url.strip())
-        if parsed_share.scheme not in {"http", "https"} or not re.fullmatch(r"/clarify/[A-Za-z0-9_-]+/?", parsed_share.path):
+        if parsed_share.scheme not in {"http", "https"} or not re.fullmatch(r"/clarify/[A-Za-z0-9._-]+/?", parsed_share.path):
             raise HTTPException(status_code=400, detail="The preview share link is invalid. Compose the email again.")
         share_url = body.share_url.strip()
     else:
