@@ -1708,3 +1708,85 @@ def test_quote_offsets_preserve_unicode_positions():
     source = "İstanbul: ADMIN access is required."
     ok, start, end, _ = find_quote_offsets(source, "admin access is required.")
     assert ok and source[start:end] == "ADMIN access is required."
+
+
+
+def test_project_templates_decision_history_share_link_revocation_and_issue_exports(client: TestClient):
+    headers = {"X-Session-Id": "session_round3_exports"}
+
+    # 1. Project templates endpoint returns domain templates
+    tpl_res = client.get("/api/project-templates")
+    assert tpl_res.status_code == 200
+    templates = tpl_res.json()["templates"]
+    assert len(templates) >= 3
+    assert all({"id", "name", "category", "description", "clarification_focus"} <= set(t.keys()) for t in templates)
+
+    # 2. Load demo project -> issue-export before approvals rejects cleanly with 409
+    demo = client.post("/api/demo/load", headers=headers)
+    assert demo.status_code == 200
+    pid = demo.json()["project"]["id"]
+    first_req_code = demo.json()["requirements"][0]["code"]
+    first_q = demo.json()["client_questions"][0]
+
+    pre_exp = client.get(f"/api/projects/{pid}/issue-export/jira", headers=headers)
+    assert pre_exp.status_code == 409
+
+    # 3. Expiring link creation, listing, public answer + decision history, and revocation
+    link_res = client.post(f"/api/projects/{pid}/questions/share-link", headers=headers, json={"expires_in_days": 14})
+    assert link_res.status_code == 200
+    link_body = link_res.json()
+    tok = link_body["share_token"]
+    link_id = link_body["id"]
+
+    links_list = client.get(f"/api/projects/{pid}/questions/share-links", headers=headers)
+    assert links_list.status_code == 200
+    assert any(l["id"] == link_id and l["status"] == "active" for l in links_list.json()["links"])
+
+    pub_sub = client.post(
+        f"/api/public/clarify/{tok}/submit",
+        json={
+            "client_name": "Riddhi T",
+            "client_email": "client@example.com",
+            "answers": [{"question_id": first_q["id"], "client_answer": "Use Stripe Checkout USD."}],
+        },
+    )
+    assert pub_sub.status_code == 200
+
+    pub_app = client.post(
+        f"/api/public/clarify/{tok}/approve",
+        json={
+            "client_name": "Riddhi T",
+            "client_email": "client@example.com",
+            "approved_codes": [first_req_code],
+            "approval_note": "Approved Sprint 1 scope",
+        },
+    )
+    assert pub_app.status_code == 200
+
+    decs = client.get(f"/api/projects/{pid}/decisions", headers=headers)
+    assert decs.status_code == 200
+    dec_types = {d["decision_type"] for d in decs.json()["decisions"]}
+    assert "question_answered" in dec_types
+    assert "requirements_approved" in dec_types
+
+    # 4. Issue exports (Jira CSV, Linear CSV, GitHub JSON) + invalid provider 404
+    assert client.get(f"/api/projects/{pid}/issue-export/unknown", headers=headers).status_code == 404
+    jira = client.get(f"/api/projects/{pid}/issue-export/jira", headers=headers)
+    assert jira.status_code == 200
+    assert "Summary,Issue Type,Description,Priority,Labels" in jira.text
+    assert first_req_code in jira.text
+
+    linear = client.get(f"/api/projects/{pid}/issue-export/linear", headers=headers)
+    assert linear.status_code == 200
+    assert "Title,Description,Priority,Labels" in linear.text
+
+    github = client.get(f"/api/projects/{pid}/issue-export/github", headers=headers)
+    assert github.status_code == 200
+    gh_rows = json.loads(github.text)
+    assert len(gh_rows) >= 1 and first_req_code in gh_rows[0]["title"]
+
+    # 5. Revoke share link -> subsequent public GET returns 404
+    rev = client.delete(f"/api/projects/{pid}/questions/share-links/{link_id}", headers=headers)
+    assert rev.status_code == 200
+    assert rev.json()["link"]["status"] == "revoked"
+    assert client.get(f"/api/public/clarify/{tok}").status_code == 404

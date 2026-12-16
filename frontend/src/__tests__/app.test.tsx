@@ -249,6 +249,7 @@ vi.mock("@/lib/api", () => ({
     getCurrentUser: vi.fn().mockResolvedValue({
       user: { id: "u-1", full_name: "Alex Rivera", email: "alex@example.com", email_verified: true },
     }),
+    listProjectTemplates: vi.fn().mockResolvedValue({ templates: [] }),
   },
 }));
 
