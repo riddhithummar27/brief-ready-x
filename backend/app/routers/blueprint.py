@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 
-from app.core.security import get_actor_context
+from app.core.security import get_actor_context, limiter
 from app.db.repository import BriefRepository, get_repository
 from app.schemas.analysis import BlueprintExportRequest, BlueprintGenerateRequest, BlueprintUpdateRequest
 from app.services.blueprint_service import generate_project_blueprint
@@ -30,7 +30,9 @@ async def get_project_blueprint(
 
 
 @router.post("/projects/{project_id}/blueprint/generate")
+@limiter.limit("6/minute")
 async def generate_and_save_blueprint(
+    request: Request,
     project_id: str,
     body: BlueprintGenerateRequest,
     actor: dict = Depends(get_actor_context),

@@ -310,7 +310,12 @@ _SPECIFIC_PROTOCOL_OR_CARRIER_RE = re.compile(
     re.IGNORECASE,
 )
 _QUALITATIVE_UX_RE = re.compile(
-    r"\b(similar\s+to|like\s+[a-z0-9]+|modern\s+and\s+premium|premium\s+design|works?\s+perfectly|user[- ]friendly|sleek\s+design)\b",
+    r"\b(similar\s+to|like\s+[a-z0-9]+|modern(?:\s+and\s+premium)?|premium\s+design|works?\s+perfectly|user[- ]friendly|"
+    r"sleek(?:\s+(?:design|payment(?:\s+(?:integration|system))?|ui|interface|website|platform))?|attractive\s+(?:ui|design|website)|simple\s+(?:payment|website|app|ui))\b",
+    re.IGNORECASE,
+)
+_AMBIGUOUS_TIMELINE_RE = re.compile(
+    r"\b(asap|as\s+soon\s+as\s+possible|immediately|right\s+away)\b",
     re.IGNORECASE,
 )
 _CONCRETE_DESIGN_SPEC_RE = re.compile(
@@ -326,7 +331,8 @@ _QUANTIFIED_SLA_RE = re.compile(
     re.IGNORECASE,
 )
 _INDECISION_RE = re.compile(
-    r"\b(not\s+sure|haven'?t\s+decided|undecided|unsure|whether\s+we\s+need|not\s+decided)\b",
+    r"\b(not\s+sure|haven'?t\s+decided|undecided|unsure|whether\s+we\s+need|not\s+decided|"
+    r"may\s+(?:also\s+)?need|might\s+(?:also\s+)?need|could\s+(?:also\s+)?need|possibly|optional)\b",
     re.IGNORECASE,
 )
 _INTL_RE = re.compile(r"\b(international|global|worldwide|cross[- ]?border)\b", re.IGNORECASE)
@@ -519,6 +525,11 @@ def audit_stage2_classifications(
                     f"{ch_label} notification/messaging workflows lack provider selection, opt-in/template approvals (e.g., DLT/Meta), and retry rules."
                 )
                 downgrade_clar = f"Specify preferred {ch_label} gateway provider(s), template approval status, monthly messaging budget, and quiet-hour/opt-out rules."
+            elif _AMBIGUOUS_TIMELINE_RE.search(combined) and not re.search(r"\b\d+\s*(?:days?|weeks?|months?)\b", combined, re.I):
+                downgrade_reason = (
+                    "Timeline phrasing ('ASAP' / immediate) lacks a concrete launch date, sprint milestones, and priority scope boundaries."
+                )
+                downgrade_clar = "Confirm the target launch date or week range and which features are mandatory for Phase 1 vs Phase 2."
             elif _BROAD_LAUNCH_POLISH_RE.search(combined) and item.requirement_type in ("non_functional", "ux", "technical"):
                 if not re.search(r"\b(ga4|mixpanel|posthog|owasp|pentest|wcag|lighthouse|unit|e2e)\b", low_full):
                     downgrade_reason = (
@@ -535,45 +546,45 @@ def audit_stage2_classifications(
 
         audited.append(item)
 
-    # 3. Promote missed logical contradictions (when fallback model flags conflicts in reasoning/relations or structural opposing rules)
+    # 3. Promote missed logical contradictions and deterministic structural conflicts
     has_contradiction = any(r.classification == RequirementClassification.CONTRADICTORY for r in audited)
-    if not has_contradiction:
-        by_code = {(r.code or r.id).upper(): r for r in audited}
-        seen_pairs: set = set()
-        next_c_num = 201
-        existing_c_codes = {r.code or r.id for r in audited}
-        while f"REQ-{next_c_num}" in existing_c_codes:
-            next_c_num += 1
+    by_code = {(r.code or r.id).upper(): r for r in audited}
+    seen_pairs: set = set()
+    next_c_num = 201
+    existing_c_codes = {r.code or r.id for r in audited}
+    while f"REQ-{next_c_num}" in existing_c_codes:
+        next_c_num += 1
 
-        def _add_contradiction(title: str, desc: str, q1: str, q2: str, reasoning: str, clarification: str, rel_codes: List[str]) -> None:
-            nonlocal next_c_num
-            code = f"REQ-{next_c_num}"
-            next_c_num += 1
-            v1, s1, e1, n1 = find_quote_offsets(raw_request, q1)
-            v2, s2, e2, n2 = find_quote_offsets(raw_request, q2)
-            audited.append(
-                RequirementItem(
-                    id=code,
-                    code=code,
-                    title=normalize_generated_text(title),
-                    description=normalize_generated_text(desc),
-                    requirement_type="business_rule",
-                    classification=RequirementClassification.CONTRADICTORY,
-                    evidence=[
-                        EvidenceItem(quote=raw_request[s1:e1] if v1 and s1 is not None and e1 is not None else q1, start_offset=s1, end_offset=e1, verified_in_source=v1, verification_note=n1),
-                        EvidenceItem(quote=raw_request[s2:e2] if v2 and s2 is not None and e2 is not None else q2, start_offset=s2, end_offset=e2, verified_in_source=v2, verification_note=f"Conflicting statement: {n2}"),
-                    ],
-                    reasoning=normalize_generated_text(reasoning),
-                    priority=PriorityLevel.CRITICAL,
-                    confidence=0.92,
-                    clarification=normalize_generated_text(clarification),
-                    status=RequirementStatus.OPEN,
-                    related_requirement_codes=rel_codes,
-                    conflict_pair_quote=q2,
-                    evidence_verified=bool(v1 and v2),
-                )
+    def _add_contradiction(title: str, desc: str, q1: str, q2: str, reasoning: str, clarification: str, rel_codes: List[str]) -> None:
+        nonlocal next_c_num
+        code = f"REQ-{next_c_num}"
+        next_c_num += 1
+        v1, s1, e1, n1 = find_quote_offsets(raw_request, q1)
+        v2, s2, e2, n2 = find_quote_offsets(raw_request, q2)
+        audited.append(
+            RequirementItem(
+                id=code,
+                code=code,
+                title=normalize_generated_text(title),
+                description=normalize_generated_text(desc),
+                requirement_type="business_rule",
+                classification=RequirementClassification.CONTRADICTORY,
+                evidence=[
+                    EvidenceItem(quote=raw_request[s1:e1] if v1 and s1 is not None and e1 is not None else q1, start_offset=s1, end_offset=e1, verified_in_source=v1, verification_note=n1),
+                    EvidenceItem(quote=raw_request[s2:e2] if v2 and s2 is not None and e2 is not None else q2, start_offset=s2, end_offset=e2, verified_in_source=v2, verification_note=f"Conflicting statement: {n2}"),
+                ],
+                reasoning=normalize_generated_text(reasoning),
+                priority=PriorityLevel.CRITICAL,
+                confidence=0.92,
+                clarification=normalize_generated_text(clarification),
+                status=RequirementStatus.OPEN,
+                related_requirement_codes=rel_codes,
+                conflict_pair_quote=q2,
+                evidence_verified=bool(v1 and v2),
             )
+        )
 
+    if not has_contradiction:
         # (a) Cross-referenced items whose LLM reasoning explicitly admits a conflict
         for item in list(audited):
             if item.classification == RequirementClassification.MISSING:
@@ -602,33 +613,52 @@ def audit_stage2_classifications(
                         [partner.code or partner.id, item.code or item.id],
                     )
 
-        # (b) Structural sentence-level conflict checks across raw_request (general, domain-neutral)
-        sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", raw_request) if s.strip()]
-        only_admin_s = next((s for s in sentences if re.search(r"\bonly\s+admin(?:istrator)?s?\b.*\b(access|view|download|see)\b.*\breport", s, re.I)), None)
-        all_user_s = next((s for s in sentences if re.search(r"\b(every|all|any)\s+(?:registered\s+)?(?:user|customer|member)s?\b.*\b(access|view|download|export)\b.*\breport", s, re.I)), None)
-        if only_admin_s and all_user_s and not any("report" in a.title.lower() and a.classification == RequirementClassification.CONTRADICTORY for a in audited):
-            _add_contradiction(
-                "Role Access Conflict on Analytics Reports",
-                "Specification restricts reports strictly to administrators while also allowing every registered user/customer to download full reports.",
-                only_admin_s,
-                all_user_s,
-                "Both access policies apply to analytics reports and cannot both be enforced simultaneously.",
-                "Should registered customers only access sanitized personal metrics while full financial/analytics reports remain admin-only?",
-                [],
-            )
+    # (b) Structural sentence-level conflict checks across raw_request (always verify even if LLM found partial conflicts)
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", raw_request) if s.strip()]
+    only_admin_s = next((s for s in sentences if re.search(r"\bonly\s+admin(?:istrator)?s?\b.*\b(access|view|download|see)\b.*\breport", s, re.I)), None)
+    all_user_s = next((s for s in sentences if re.search(r"\b(every|all|any)\s+(?:registered\s+)?(?:user|customer|member)s?\b.*\b(access|view|download|export)\b.*\breport", s, re.I)), None)
+    if only_admin_s and all_user_s and not any("report" in a.title.lower() and a.classification == RequirementClassification.CONTRADICTORY for a in audited):
+        _add_contradiction(
+            "Role Access Conflict on Analytics Reports",
+            "Specification restricts reports strictly to administrators while also allowing every registered user/customer to download full reports.",
+            only_admin_s,
+            all_user_s,
+            "Both access policies apply to analytics reports and cannot both be enforced simultaneously.",
+            "Should registered customers only access sanitized personal metrics while full financial/analytics reports remain admin-only?",
+            [],
+        )
 
-        onprem_s = next((s for s in sentences if re.search(r"\b(all\s+customer\s+data|all\s+data)\b.*\b(strictly\s+on-?prem|local\s+datacenter)\b", s, re.I)), None)
-        cloud_s = next((s for s in sentences if re.search(r"\b(aws|s3|azure|gcp|openai|cloud\s+api|public\s+cloud)\b", s, re.I)), None)
-        if onprem_s and cloud_s and not any("residency" in a.title.lower() or "on-prem" in a.title.lower() for a in audited if a.classification == RequirementClassification.CONTRADICTORY):
-            _add_contradiction(
-                "On-Premise Data Residency vs. Cloud Services Conflict",
-                "Requirement mandates keeping all customer data strictly on-premise while also sending backups/dashboards to external cloud APIs.",
-                onprem_s,
-                cloud_s,
-                "Using public cloud storage or third-party cloud LLM APIs violates a strict all-data-on-premise mandate unless anonymized/exempted.",
-                "Are encrypted backups (e.g., AWS S3) and anonymized prompts (e.g., OpenAI) permitted exceptions, or must all storage/LLM inference run self-hosted on-premise?",
-                [],
-            )
+    onprem_s = next((s for s in sentences if re.search(r"\b(all\s+customer\s+data|all\s+data)\b.*\b(strictly\s+on-?prem|local\s+datacenter)\b", s, re.I)), None)
+    cloud_s = next((s for s in sentences if re.search(r"\b(aws|s3|azure|gcp|openai|cloud\s+api|public\s+cloud)\b", s, re.I)), None)
+    if onprem_s and cloud_s and not any("residency" in a.title.lower() or "on-prem" in a.title.lower() for a in audited if a.classification == RequirementClassification.CONTRADICTORY):
+        _add_contradiction(
+            "On-Premise Data Residency vs. Cloud Services Conflict",
+            "Requirement mandates keeping all customer data strictly on-premise while also sending backups/dashboards to external cloud APIs.",
+            onprem_s,
+            cloud_s,
+            "Using public cloud storage or third-party cloud LLM APIs violates a strict all-data-on-premise mandate unless anonymized/exempted.",
+            "Are encrypted backups (e.g., AWS S3) and anonymized prompts (e.g., OpenAI) permitted exceptions, or must all storage/LLM inference run self-hosted on-premise?",
+            [],
+        )
+
+    page_claims = [
+        (s, int(m.group(1)))
+        for s in sentences
+        for m in [re.search(r"\b(?:contain|have|include|be)\s+(\d+)\s+pages?\b", s, re.I)]
+        if m
+    ]
+    if len({cnt for _, cnt in page_claims}) >= 2 and not any("page" in a.title.lower() and a.classification == RequirementClassification.CONTRADICTORY for a in audited):
+        s1, c1 = page_claims[0]
+        s2, c2 = next((s, c) for s, c in page_claims[1:] if c != c1)
+        _add_contradiction(
+            f"Conflicting Page Count Specification ({c1} vs {c2} Pages)",
+            f"Client messages specify conflicting total website page counts ({c1} pages vs {c2} pages).",
+            s1,
+            s2,
+            "Two messages specify different total page counts without formally confirming the expanded sitemap and scope impact.",
+            f"Confirm whether the final agreed sitemap includes {c1} pages or expands to {c2} pages.",
+            [],
+        )
 
     return audited
 
@@ -993,7 +1023,7 @@ def ensure_missing_dimension_coverage(
 
     is_commerce = domain["is_ecommerce"]
     is_healthcare = domain["is_healthcare"]
-    has_payments = bool(re.search(r"\b(payment|upi|credit\s+cards?|debit\s+cards?|checkout|billing|subscription|stripe|razorpay|cash\s+on\s+delivery|refund)\b", low))
+    has_payments = bool(re.search(r"\b(payments?|upi|credit\s+cards?|debit\s+cards?|checkout|billing|subscription|stripe|razorpay|cash\s+on\s+delivery|refund)\b", low))
     has_shipping = bool(re.search(r"\b(delivery\s+partner|shipping\s+carrier|order\s+tracking|parcel|shipment|courier|logistics|free\s+delivery|gps\s+vehicle\s+tracking)\b", low))
     has_mobile_uncertainty = bool(re.search(r"\bmobile\s+app(?:lication)?\b", low)) and not re.search(r"\bwebsite\s+and\s+android/ios\b", low)
     has_scale_or_ha = bool(_AMBIGUOUS_DAILY_TRAFFIC_RE.search(low) or _UNBOUNDED_UPTIME_RE.search(low) or re.search(r"\b(scale|availability|traffic|concurrent)\b", low))
@@ -1115,25 +1145,34 @@ def ensure_missing_dimension_coverage(
             "Confirm required compliance standards (PCI-DSS SAQ-A, DPDP/GDPR) and admin access/MFA policies.",
         )
 
-    # 7. Technical Stack & Architecture (strictly no Shopify/WooCommerce unless commerce!)
-    if not re.search(r"\b(tech\s+stack|framework|database|postgres|mysql|mongodb|architecture|shopify|woocommerce|custom\s+build)\b", existing_blob):
+    # 7. Technical Stack & Architecture (check full context including additional_context!)
+    context_search_blob = f"{existing_blob} {low}"
+    mobile_excluded = bool(re.search(r"\bexclud(?:ed?|ing)\b[^.\n]{0,80}\bmobile\b|\bno\s+mobile\b", low))
+    has_mobile_scope = bool(re.search(r"\b(ios|android|mobile\s+app)\b", low)) and not mobile_excluded
+    if not re.search(
+        r"\b(tech\s+stack|framework|database|postgres(?:ql)?|mysql|mongodb|next\.?js|fastapi|django|express|shopify|woocommerce|custom\s+build)\b",
+        context_search_blob,
+    ):
         if is_commerce:
             tech_desc = "Preferred backend/frontend stack, database engine, and build-vs-SaaS (custom vs Shopify/WooCommerce) decision are not defined."
             tech_clar = "Confirm whether this should be custom-built (and preferred stack) or built on a commerce platform (e.g., Shopify)."
-        else:
+        elif has_mobile_scope:
             tech_desc = "Preferred frontend/mobile frameworks (e.g., Next.js, React Native/Flutter vs Native iOS/Android), backend stack, and encrypted database engine are not defined."
             tech_clar = "Confirm preferred web, mobile (cross-platform React Native/Flutter vs native iOS/Android), backend, and database stack."
+        else:
+            tech_desc = "Preferred frontend framework, backend stack, and database engine are not defined."
+            tech_clar = "Confirm preferred web frontend, backend framework, and database technology."
         _add_missing(
             "Technology Stack & Platform Architecture",
             tech_desc,
             "technical",
             PriorityLevel.HIGH,
-            "Architecture and mobile/web stack choices govern timeline feasibility, compliance, and maintainability.",
+            "Architecture stack choices govern timeline feasibility, compliance, and maintainability.",
             tech_clar,
         )
 
     # 8. Infrastructure & Disaster Recovery
-    if not re.search(r"\b(hosting|cloud|aws|gcp|azure|vercel|backup|disaster\s+recovery|rto|rpo|cdn|failover|infrastructure)\b", existing_blob):
+    if not re.search(r"\b(hosting|cloud|aws|gcp|azure|vercel|render|ecs|rds|backup|disaster\s+recovery|rto|rpo|cdn|failover|infrastructure)\b", context_search_blob):
         _add_missing(
             "Cloud Hosting, Backups & Failover Strategy",
             "Cloud provider, hosting region (data residency), encrypted backups, and failover/recovery objectives (RTO/RPO) are unspecified.",
@@ -1144,7 +1183,7 @@ def ensure_missing_dimension_coverage(
         )
 
     # 9. Performance & Concurrency Targets
-    if (has_scale_or_ha or _REALTIME_RE.search(low)) and not re.search(r"\b(concurren|peak\s+rps|latency|load\s+test|sla|p95)\b", existing_blob):
+    if (has_scale_or_ha or _REALTIME_RE.search(low)) and not re.search(r"\b(concurren|peak\s+rps|latency|load\s+test|sla|p95)\b", context_search_blob):
         _add_missing(
             "Peak Concurrency & Latency SLA Targets",
             "Peak concurrent users, target requests per second (RPS), API/video p95 latency, and measurable uptime SLA % are missing.",
@@ -1154,12 +1193,16 @@ def ensure_missing_dimension_coverage(
             "Define expected peak concurrent users, acceptable p95 API latency, and target uptime SLA percentage (e.g., 99.9%).",
         )
 
-    # 10. Budget & Recurring Operating Cost Separation (mention only actual channels in low!)
+    has_clear_budget_and_schedule = bool(has_budget and (_parse_timeline_days(low) or 0) >= 42)
+
+    # 10. Budget & Recurring Operating Cost Separation (mention only actual services!)
     if (has_budget or _AI_ASSISTANT_RE.search(low) or _SOCIAL_MESSAGING_RE.search(low) or has_scale_or_ha) and not re.search(
         r"\b(recurring|operating\s+cost|opex|api\s+usage\s+cost|monthly\s+cloud|maintenance\s+budget|/month|per\s+month)\b",
-        existing_blob + " " + low,
+        context_search_blob,
     ):
-        opex_items = ["cloud hosting", "payment gateway charges"]
+        opex_items = ["cloud hosting"]
+        if has_payments:
+            opex_items.append("payment gateway charges")
         if _AI_ASSISTANT_RE.search(low) or "openai" in low:
             opex_items.append("AI/LLM API usage")
         if re.search(r"\bvideo\b", low):
@@ -1170,25 +1213,30 @@ def ensure_missing_dimension_coverage(
             opex_items.append("SMS gateway charges")
         opex_str = ", ".join(opex_items)
         _add_missing(
-            "Recurring Cloud & Third-Party API Operating Budget",
+            "Recurring Cloud & Operations OPEX Budget",
             f"Ongoing monthly operational costs ({opex_str}) versus one-time development budget are not separated.",
             "budget",
-            PriorityLevel.HIGH,
-            "Third-party video, AI, messaging, and scalable hosting incur ongoing monthly fees separate from build cost.",
+            PriorityLevel.MEDIUM if has_clear_budget_and_schedule else PriorityLevel.HIGH,
+            "Production hosting and external vendor services incur ongoing monthly fees separate from build cost.",
             f"Confirm whether the stated budget covers initial build only, and define a separate monthly operating budget for {opex_str}.",
         )
 
     # 11. Timeline Phasing & Deployment / Post-Launch Support
     if (has_timeline or len(reqs) >= 5) and not re.search(r"\b(ci/cd|staging|deployment|post-launch|warranty|maintenance|phased\s+launch|mvp|kyc\s+lead)\b", existing_blob):
-        approvals = "payment KYC, App Store/Play Store review"
+        approvals_parts = []
+        if has_payments:
+            approvals_parts.append("payment KYC")
+        if has_mobile_scope:
+            approvals_parts.append("App Store/Play Store review")
         if domain["mentions_whatsapp"] or domain["mentions_sms"]:
-            approvals += ", and SMS DLT / WhatsApp Business API approvals"
+            approvals_parts.append("SMS DLT / WhatsApp Business API approvals")
+        approvals_str = ", ".join(approvals_parts) if approvals_parts else "staging/UAT sign-off"
         _add_missing(
-            "Timeline Phasing, Store/Vendor Approvals & Deployment Ops",
-            f"MVP vs Phase 2 prioritization, staging/CI-CD environments, external approval lead times ({approvals}), and post-launch support SLA are missing.",
+            "Release Phasing, UAT Sign-off & Post-Launch Support",
+            f"MVP vs Phase 2 prioritization, staging/CI-CD environments, external approval lead times ({approvals_str}), and post-launch support SLA are missing.",
             "deployment",
-            PriorityLevel.HIGH,
-            "Production readiness and aggressive deadlines depend on phased delivery scope, external approval lead times, and ops ownership.",
+            PriorityLevel.MEDIUM if has_clear_budget_and_schedule else PriorityLevel.HIGH,
+            "Production readiness and delivery schedule predictability depend on phased release milestones and ops ownership.",
             "Confirm MVP launch priorities, staging/CI-CD expectations, account ownership, and post-launch support/warranty terms.",
         )
 
@@ -1342,7 +1390,7 @@ def augment_scopeshield_and_dependencies(
     is_commerce = domain["is_ecommerce"]
     is_healthcare = domain["is_healthcare"]
     has_shipping_scope = bool(
-        re.search(r"\b(delivery\s+partner|shipping\s+carrier|order\s+tracking|parcel|shipment|courier|logistics|free\s+delivery|gps\s+vehicle\s+tracking)\b", low)
+        re.search(r"\b(delivery\s+partner|shipping\s+carrier|order\s+tracking|track\s+orders?|tracking\s+orders?|parcel|shipment|courier|logistics|free\s+delivery|gps\s+vehicle\s+tracking)\b", low)
     ) and not is_healthcare
 
     # Purge accidental cross-domain contamination in LLM-generated risks/questions/dependencies
@@ -1359,6 +1407,23 @@ def augment_scopeshield_and_dependencies(
             q for q in stage5.client_questions
             if not bad_commerce_re.search(f"{q.question_text} {q.reason}")
         ]
+
+    # Prevent speculative feasibility fearmongering when timeline (>= 45 days) and budget (>= $15k) are well-specified
+    if timeline_days is not None and timeline_days >= 45 and min_budget is not None and min_budget[1] >= 15_000 and not bucket.contradictory:
+        crit_missing_count = sum(1 for r in bucket.missing if r.priority == PriorityLevel.CRITICAL)
+        if crit_missing_count == 0 and integration_signals < 4:
+            for rk in stage5.risks:
+                if rk.category in ("timeline", "budget_feasibility") and rk.severity in (RiskSeverity.CRITICAL, RiskSeverity.HIGH):
+                    rk.severity = RiskSeverity.LOW
+                    rk.is_source_supported = False
+
+    # Named internal stack choices already chosen by the client (e.g., FastAPI, JWT, PostgreSQL, S3) are TECHNICAL, not unresolved BLOCKERs
+    missing_title_blob = " ".join(r.title.lower() for r in bucket.missing)
+    for dp in stage5.dependencies:
+        if dp.is_blocker and re.search(r"\b(fastapi|next\.js|postgresql|postgres|jwt|aws\s+s3|s3\s+bucket|react)\b", dp.source_node, re.I):
+            if not re.search(r"\b(selection|missing|idp|sso|gateway|vendor|approval)\b", dp.source_node, re.I) and "stack" not in missing_title_blob:
+                dp.is_blocker = False
+                dp.dependency_type = DependencyType.TECHNICAL
 
     # 2. ScopeShield: Timeline vs Scope & Third-Party Lead Time Risk
     if timeline_days is not None and timeline_days <= 30 and is_complex_scope:
@@ -1418,7 +1483,7 @@ def augment_scopeshield_and_dependencies(
         )
 
     # 6. ScopeShield: Security & Compliance Exposure
-    if (re.search(r"\b(payment|upi|card|international|login|account|patient|pii)\b", low)) and not any(
+    if (re.search(r"\b(payment|checkout|upi|card|international|worldwide|login|accounts?|patient|pii)\b", low)) and not any(
         k in existing_risk_blob for k in ("security", "pci", "gdpr", "dpdp", "hipaa", "compliance", "privacy", "fraud")
     ):
         sec_reason = (
@@ -1501,6 +1566,15 @@ def augment_scopeshield_and_dependencies(
                     blocker=bool(domain["mentions_whatsapp"] or domain["mentions_sms"]),
                     match_kw="messaging",
                 )
+            if domain["mentions_whatsapp"] or domain["mentions_sms"]:
+                _add_dep(
+                    "WhatsApp / SMS Gateway & Meta/DLT Template Approvals",
+                    "Automated Customer & Order Notifications",
+                    DependencyType.BLOCKER,
+                    "Automated WhatsApp or SMS notifications depend on provider selection and Meta/DLT template approvals before launch.",
+                    blocker=True,
+                    match_kw="whatsapp",
+                )
             if _AI_ASSISTANT_RE.search(low):
                 _add_dep(
                     "LLM Provider, Clinical Safety Guardrails & Disclaimers",
@@ -1546,6 +1620,15 @@ def augment_scopeshield_and_dependencies(
                     "Admin dashboards and privileged operations require role-based authentication and MFA boundaries.",
                     blocker=False,
                     match_kw="rbac",
+                )
+            if domain["mentions_whatsapp"] or domain["mentions_sms"]:
+                _add_dep(
+                    "WhatsApp / SMS Gateway & Meta/DLT Template Approvals",
+                    "Automated Customer & Order Notifications",
+                    DependencyType.BLOCKER,
+                    "Automated WhatsApp or SMS notifications depend on provider selection and Meta/DLT template approvals before launch.",
+                    blocker=True,
+                    match_kw="whatsapp",
                 )
             if _AI_ASSISTANT_RE.search(low):
                 if is_commerce:
@@ -1611,6 +1694,19 @@ def augment_scopeshield_and_dependencies(
                     expected_response_type="decision",
                 )
             )
+    if not stage5.client_questions:
+        for req in (bucket.missing + bucket.unclear + bucket.assumption)[:3]:
+            if req.clarification:
+                q_text = req.clarification if req.clarification.endswith("?") else f"{req.clarification.rstrip('.')}?"
+                stage5.client_questions.append(
+                    ClientQuestionItem(
+                        question_text=normalize_generated_text(q_text),
+                        reason=normalize_generated_text(req.reasoning),
+                        related_requirement_code=req.code,
+                        priority=req.priority,
+                        expected_response_type="decision",
+                    )
+                )
 
     # Deduplicate semantically overlapping client questions while keeping highest priority
     prio_rank = {"critical": 0, "high": 1, "medium": 2, "low": 3}
@@ -1750,11 +1846,19 @@ def compute_completeness_report(
         min(100, int(round(100.0 * clarity_ratio * quality_factor - unresolved_conflicts * 6))),
     )
 
-    # 2. Technical & Infrastructure Decisions (weight 0.18)
+    # 2. Technical & Infrastructure Decisions (weight 0.18) — do not double-count pure budget items
     tech_keys = ("tech", "stack", "hosting", "cloud", "database", "architecture", "infrastructure", "performance", "concurrency", "scale", "deployment", "ci/cd", "backup", "uptime", "sla", "latency", "mobile")
     tech_unclear_keys = tech_keys + ("ux", "compatible", "design")
-    tech_missing_items = [r for r in open_missing if any(k in (r.title + " " + r.description + " " + r.requirement_type).lower() for k in tech_keys)]
-    tech_unclear_items = [r for r in open_unclear if any(k in (r.title + " " + r.description + " " + r.requirement_type).lower() for k in tech_unclear_keys)]
+    tech_missing_items = [
+        r for r in open_missing
+        if r.requirement_type not in ("budget", "business_rule", "business_rules")
+        and any(k in (r.title + " " + r.description + " " + r.requirement_type).lower() for k in tech_keys)
+    ]
+    tech_unclear_items = [
+        r for r in open_unclear
+        if r.requirement_type not in ("budget", "business_rule", "business_rules")
+        and any(k in (r.title + " " + r.description + " " + r.requirement_type).lower() for k in tech_unclear_keys)
+    ]
     tech_crit = sum(1 for r in tech_missing_items if r.priority == PriorityLevel.CRITICAL)
     tech_high = sum(1 for r in tech_missing_items if r.priority == PriorityLevel.HIGH)
     tech_minor = sum(1 for r in tech_missing_items if r.priority in (PriorityLevel.MEDIUM, PriorityLevel.LOW))
@@ -1802,9 +1906,13 @@ def compute_completeness_report(
         sec_score = max(18, min(100, int(round(100 - sec_crit * 24 - sec_high * 15 - min(8.0, sec_minor * 3.0) - unresolved_conflicts * 10))))
         sec_missing = sec_unresolved
 
-    # 5. Integrations & Unresolved Dependencies (weight 0.15)
+    # 5. Integrations & Unresolved Dependencies (weight 0.15) — exclude pure budget/deployment OPEX items
     int_keys = ("payment", "gateway", "stripe", "razorpay", "api", "integration", "delivery", "logistics", "carrier", "email", "sms", "shipping", "tracking", "webhook", "analytics", "chatbot", "whatsapp", "instagram")
-    int_reqs = [r for r in all_reqs if any(k in (r.title + " " + r.description + " " + r.requirement_type).lower() for k in int_keys)]
+    int_reqs = [
+        r for r in all_reqs
+        if r.requirement_type not in ("budget", "deployment", "timeline", "business_rule", "business_rules")
+        and any(k in (r.title + " " + r.description + " " + r.requirement_type).lower() for k in int_keys)
+    ]
     int_unresolved_items = [r for r in int_reqs if r.classification != RequirementClassification.CONFIRMED and r.status != RequirementStatus.RESOLVED]
     int_crit = sum(1 for r in int_unresolved_items if r.priority == PriorityLevel.CRITICAL)
     int_high = sum(1 for r in int_unresolved_items if r.priority == PriorityLevel.HIGH)
@@ -2470,21 +2578,14 @@ Return JSON with this exact shape:
     # ---- STAGE 2 & 4: Classification Engine, Multi-Domain Missing Audit & Contradiction Detection ----
     t1 = time.perf_counter()
     stage2_system = (
-        "You are Stages 2 and 4 of BriefReady X: Classification Engine, Ambiguity Analyst, Missing-Decision Auditor, and Contradiction Detector.\n"
-        "Classify strictly without fabricating client facts or inflating confirmed status:\n"
-        "1) confirmed: Classify the explicit EXISTENCE of every requested feature/capability as `confirmed` (e.g., AI assistant, video calls, prescriptions, medical reports, reminders, refunds, multilingual languages, payment methods, analytics, admin dashboard, testing). Keep missing safety rules, SDK/provider choices, protocols, or thresholds in SEPARATE `unclear` or `missing` items—do NOT drop the confirmed capability itself.\n"
-        "2) unclear (AMBIGUITIES): Explicitly mentioned in the request, BUT lacks concrete specifications, thresholds, safety rules, or providers (emit separately from the confirmed capability when a feature exists but lacks implementation rules). Examples:\n"
-        "   - Qualitative UX/design claims ('modern', 'premium', 'similar to Brand X', 'works perfectly') without Figma/brand specs or browser matrix.\n"
-        "   - Real-time features ('real-time tracking', 'live updates') without protocol/provider (webhooks vs GPS vs milestones).\n"
-        "   - Traffic volume per day/month ('50,000 daily users') without peak concurrent users / RPS / burst profile.\n"
-        "   - Unbounded uptime ('never go down', 'high availability') without SLA %, RTO/RPO, or failover specs.\n"
-        "   - Cross-border/international audience paired with single domestic currency (e.g., INR only) without FX/tax/international-payment clarity.\n"
-        "   - AI/chatbot or social/messaging APIs requested without provider, token/cost budget, templates, or guardrails.\n"
-        "   - Client uncertainty phrases ('not sure whether we need...', 'haven't decided...') or unquantified blanket asks ('SEO, analytics, security, complete testing').\n"
-        "3) assumption: If the client did not state an implementation choice but the analysis proposes one, emit it as `assumption` with empty exact_quotes, confidence no higher than 0.55, and a clear approval question. Never mark an assumption confirmed.\n"
-        "4) missing: Conduct a thorough DOMAIN-APPROPRIATE MISSING-DECISION AUDIT across Business rules, Functional edge cases, Technical stack, Integrations, Infrastructure, Security/Compliance (e.g., HIPAA/DPDP, consent, RBAC, audit logs, PHI protection, doctor credential KYC, prescription safety & clinical oversight for healthcare; PCI-DSS/GST for commerce), Performance, Budget OPEX, and Timeline Phasing. NEVER introduce e-commerce concepts (Shopify, WooCommerce, product catalogs, inventory, COD) unless the client explicitly requested an e-commerce store. Do NOT put minor internal engineering tooling (ORM choice, linter, backup retention window, DR drill schedule) into `missing_decisions`.\n"
-        "5) contradictory (TRUE CONFLICTS ONLY): Reserve STRICTLY for pairs of statements that cannot both be true at the same time (mutually exclusive access, auth, or business rules). Provide BOTH verbatim quotes (`exact_quotes` + `conflict_pair_quote`), clear explanation, severity, and clarification question. NEVER misclassify ambiguities (like international customers + INR pricing) as contradictions.\n"
-        "NEVER convert daily users into concurrent users. Use clean ASCII hyphens."
+        "You are Stages 2 & 4 of BriefReady X: Classification Engine, Ambiguity Analyst, Missing-Decision Auditor, and Contradiction Detector.\n"
+        "Classify strictly without fabricating commitments or inflating confirmed counts:\n"
+        "1) confirmed: Explicitly requested concrete features/behaviors with verbatim `exact_quotes`. Keep missing SDK/provider choices or rules in separate `unclear`/`missing` items.\n"
+        "2) unclear: Mentioned but ambiguous or unquantified ('modern', 'simple', 'ASAP', 'similar to X', 'real-time' without protocol/carrier, '50,000 daily users' without concurrency/RPS, 'never go down' without SLA %, single currency with international users, AI/messaging without provider/guardrails).\n"
+        "3) assumption: Proposed default not stated by client (empty `exact_quotes`, confidence <= 0.55, needs approval question).\n"
+        "4) missing: Domain-relevant gaps across Business rules, Technical stack, Integrations, Infrastructure, Security/Compliance (HIPAA/DPDP/consent/RBAC/audit logs for healthcare; PCI-DSS/GST for commerce), Performance, Budget OPEX, Timeline. Never invent e-commerce terms for non-commerce apps, and skip minor dev tooling (linters/ORMs).\n"
+        "5) contradictory: ONLY mutually exclusive statements (include BOTH verbatim quotes + `conflict_pair_quote` + question). Never tag ambiguities as contradictions.\n"
+        "Never convert daily users to concurrent users. Use ASCII hyphens."
     )
     stage2_prompt = f"""
 Original Client Request:

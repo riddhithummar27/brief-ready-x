@@ -466,6 +466,7 @@ class CollaborationEmailComposeRequest(BaseModel):
 
 
 class CollaborationEmailSendRequest(BaseModel):
+    idempotency_key: str = Field(default="", min_length=0, max_length=80, pattern=r"^[A-Za-z0-9._:-]*$")
     client_email: str = Field(..., min_length=5, max_length=200)
     client_name: str = Field(default="", max_length=120)
     subject: Optional[str] = Field(default=None, max_length=250)

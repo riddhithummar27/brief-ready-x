@@ -266,6 +266,15 @@ class BriefRepository:
                 );
                 CREATE INDEX IF NOT EXISTS idx_client_share_links_project
                     ON client_share_links(project_id, created_at DESC);
+                CREATE TABLE IF NOT EXISTS email_send_requests (
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    idempotency_key TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'processing',
+                    response_json TEXT DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (project_id, idempotency_key)
+                );
                 CREATE TABLE IF NOT EXISTS project_decisions (
                     id TEXT PRIMARY KEY,
                     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -1633,6 +1642,81 @@ class BriefRepository:
             self.add_activity(project_id, actor, "client_email_drafted", f"Prepared clarification email for {client_email}", f"Subject: {subject} (SMTP not configured)", "info")
         return updated_collab
 
+    def claim_email_send_request(self, project_id: str, actor: dict, idempotency_key: str) -> Dict[str, Any]:
+        """Atomically claim a caller-provided key before an outbound send is attempted."""
+        self.get_project_raw(project_id, actor)
+        if not re.fullmatch(r"[A-Za-z0-9._:-]{16,80}", idempotency_key or ""):
+            raise HTTPException(status_code=400, detail="A valid email send request key is required.")
+        now = _utc_now()
+        row = {
+            "project_id": project_id,
+            "idempotency_key": idempotency_key,
+            "status": "processing",
+            "response_json": {} if self.use_supabase else "{}",
+            "created_at": now,
+            "updated_at": now,
+        }
+        if self.use_supabase:
+            try:
+                self._supabase.table("email_send_requests").insert(row).execute()
+                return {"claimed": True, "status": "processing", "response": {}}
+            except Exception:
+                existing = self._supabase.table("email_send_requests").select(
+                    "status,response_json"
+                ).eq("project_id", project_id).eq("idempotency_key", idempotency_key).limit(1).execute()
+                if not existing.data:
+                    raise
+                item = existing.data[0]
+                response = item.get("response_json") or {}
+                if isinstance(response, str):
+                    try:
+                        response = json.loads(response)
+                    except json.JSONDecodeError:
+                        response = {}
+                return {"claimed": False, "status": item.get("status", "processing"), "response": response}
+        with self._conn() as conn:
+            cursor = conn.execute(
+                "INSERT OR IGNORE INTO email_send_requests "
+                "(project_id,idempotency_key,status,response_json,created_at,updated_at) VALUES (?,?,?,?,?,?)",
+                (project_id, idempotency_key, "processing", "{}", now, now),
+            )
+            if cursor.rowcount:
+                return {"claimed": True, "status": "processing", "response": {}}
+            existing = conn.execute(
+                "SELECT status,response_json FROM email_send_requests WHERE project_id = ? AND idempotency_key = ?",
+                (project_id, idempotency_key),
+            ).fetchone()
+            return {
+                "claimed": False,
+                "status": existing["status"],
+                "response": json.loads(existing["response_json"] or "{}"),
+            }
+
+    def complete_email_send_request(
+        self,
+        project_id: str,
+        actor: dict,
+        idempotency_key: str,
+        status_value: str,
+        response: Dict[str, Any],
+    ) -> None:
+        self.get_project_raw(project_id, actor)
+        clean_status = status_value if status_value in ("completed", "failed") else "failed"
+        now = _utc_now()
+        if self.use_supabase:
+            self._supabase.table("email_send_requests").update({
+                "status": clean_status,
+                "response_json": response,
+                "updated_at": now,
+            }).eq("project_id", project_id).eq("idempotency_key", idempotency_key).execute()
+            return
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE email_send_requests SET status = ?, response_json = ?, updated_at = ? "
+                "WHERE project_id = ? AND idempotency_key = ?",
+                (clean_status, json.dumps(response), now, project_id, idempotency_key),
+            )
+
     def _insert_scope_alert_risk(self, project_id: str, actor: dict, alert: Dict[str, Any]) -> None:
         now = _utc_now()
         rid = _new_uuid()
@@ -1706,7 +1790,7 @@ class BriefRepository:
             if matched_req is not None:
                 next_cls = (
                     "confirmed"
-                    if matched_req.get("classification") in ("unclear", "missing")
+                    if matched_req.get("classification") in ("unclear", "missing", "assumption")
                     else matched_req.get("classification", "confirmed")
                 )
                 self.update_requirement(

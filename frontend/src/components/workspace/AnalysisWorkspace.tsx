@@ -176,7 +176,7 @@ export function AnalysisWorkspace({
     },
   });
 
-  const requirements = data?.requirements || [];
+  const requirements = useMemo(() => data?.requirements || [], [data?.requirements]);
 
   const counts = useMemo(
     () => ({

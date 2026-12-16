@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -36,6 +36,7 @@ export default function ProjectSendMailPage({ params }: { params: { id: string }
     subject: string;
     message: string;
   } | null>(null);
+  const sendRequestKey = useRef<string | null>(null);
 
   const { data, isLoading } = useQuery({
     queryKey: ["project", params.id],
@@ -112,7 +113,14 @@ export default function ProjectSendMailPage({ params }: { params: { id: string }
 
     setIsSending(true);
     try {
+      const requestKey = sendRequestKey.current || (
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `email-${Date.now()}-${Math.random().toString(36).slice(2)}`
+      );
+      sendRequestKey.current = requestKey;
       const res = await api.sendClarificationEmail(project.id, {
+        idempotency_key: requestKey,
         client_email: trimmed,
         mode: "initial",
         portal_base_url: portalBase,
@@ -127,6 +135,7 @@ export default function ProjectSendMailPage({ params }: { params: { id: string }
         subject: res.subject,
         message: res.message,
       });
+      sendRequestKey.current = null;
       await queryClient.invalidateQueries({ queryKey: ["project", params.id] });
       pushToast({
         title: res.sent ? "Email Accepted by SMTP" : "Email Not Sent",
@@ -136,6 +145,7 @@ export default function ProjectSendMailPage({ params }: { params: { id: string }
         variant: res.sent ? "success" : "warning",
       });
     } catch (err) {
+      if ((err as { status?: number })?.status === 502) sendRequestKey.current = null;
       const msg = err instanceof Error ? err.message : "Failed to send clarification mail.";
       setErrorBanner(msg);
       pushToast({ title: "Send Failed", description: msg, variant: "error" });

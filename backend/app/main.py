@@ -23,6 +23,11 @@ from app.routers import analyze, auth, blueprint, brief_versions, chat, delivera
 
 logger = configure_logging()
 settings = get_settings()
+if settings.environment.lower() == "production" and (
+    settings.session_secret == "briefready-x-local-dev-session-secret-change-in-prod"
+    or len(settings.session_secret) < 32
+):
+    raise RuntimeError("Production requires a unique SESSION_SECRET with at least 32 characters.")
 
 app = FastAPI(
     title=settings.app_name,

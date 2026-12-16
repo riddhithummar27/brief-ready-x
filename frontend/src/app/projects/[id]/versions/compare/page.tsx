@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { GitCompare } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
@@ -13,7 +13,7 @@ export default function VersionComparePage({ params }: { params: { id: string } 
     queryFn: () => api.getProject(params.id),
   });
 
-  const versions = data?.versions || [];
+  const versions = useMemo(() => data?.versions || [], [data?.versions]);
   const [baseId, setBaseId] = useState<string>("");
   const [targetId, setTargetId] = useState<string>("");
 

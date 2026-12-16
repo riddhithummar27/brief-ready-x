@@ -249,6 +249,11 @@ vi.mock("@/lib/api", () => ({
     getCurrentUser: vi.fn().mockResolvedValue({
       user: { id: "u-1", full_name: "Alex Rivera", email: "alex@example.com", email_verified: true },
     }),
+    updateAccountProfile: vi.fn().mockResolvedValue({
+      access_token: "brx_tok.mock.sig",
+      user: { id: "u-1", full_name: "Alex Rivera Updated", username: "alex_rivera", email: "alex@example.com", email_verified: true },
+      message: "Profile updated.",
+    }),
     listProjectTemplates: vi.fn().mockResolvedValue({ templates: [] }),
   },
 }));
@@ -261,6 +266,7 @@ import ExportCenterPage from "@/app/projects/[id]/export/page";
 import ImpactPreviewPage from "@/app/projects/[id]/impact/page";
 import PublicClarificationPage from "@/app/clarify/[token]/page";
 import SignUpPage from "@/app/signup/page";
+import SettingsPage from "@/app/settings/page";
 import { FloatingAssistant } from "@/components/chat/FloatingAssistant";
 import { api } from "@/lib/api";
 import { clearAuthSession, setAuthSession } from "@/lib/session";
@@ -506,6 +512,27 @@ describe("BriefReady X Frontend Flows", () => {
         code: "654321",
       });
       expect(pushMock).toHaveBeenCalledWith("/dashboard");
+    });
+  });
+
+  it("updates the account display name and username from Settings", async () => {
+    renderWithQuery(<SettingsPage />);
+    const displayName = await screen.findByLabelText(/Display name/i);
+    const username = screen.getByLabelText(/Username/i);
+    fireEvent.change(displayName, { target: { value: "Alex Rivera Updated" } });
+    fireEvent.change(username, { target: { value: "alex_rivera" } });
+    fireEvent.change(screen.getByLabelText(/Current password to save profile changes/i), {
+      target: { value: "Password123" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Save profile/i }));
+
+    await waitFor(() => {
+      expect(api.updateAccountProfile).toHaveBeenCalledWith({
+        full_name: "Alex Rivera Updated",
+        username: "alex_rivera",
+        current_password: "Password123",
+      });
+      expect(screen.getByText(/Your profile has been updated/i)).toBeInTheDocument();
     });
   });
 });

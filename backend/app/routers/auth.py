@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import logging
 import re
-import smtplib
-from email.message import EmailMessage
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field, field_validator
@@ -13,6 +11,7 @@ from pydantic import BaseModel, Field, field_validator
 from app.core.config import get_settings
 from app.core.security import get_actor_context, limiter
 from app.db.repository import BriefRepository, get_repository
+from app.services.collaboration_service import send_smtp_email
 
 logger = logging.getLogger("briefready.auth")
 
@@ -139,16 +138,8 @@ def _try_send_otp_email(to_email: str, subject: str, body_text: str) -> bool:
     if not settings.is_smtp_configured:
         return False
     try:
-        msg = EmailMessage()
-        msg["Subject"] = subject
-        msg["From"] = settings.smtp_from
-        msg["To"] = to_email
-        msg.set_content(body_text)
-        with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=10) as server:
-            server.starttls()
-            server.login(settings.smtp_user, settings.smtp_pass)
-            server.send_message(msg)
-        return True
+        result = send_smtp_email(to_email=to_email, subject=subject, body_text=body_text)
+        return bool(result.get("sent"))
     except Exception as exc:
         logger.warning("SMTP email delivery failed (falling back to in-app code): %s", exc)
         return False

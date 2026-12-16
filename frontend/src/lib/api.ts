@@ -334,6 +334,7 @@ export const api = {
   composeClarificationEmail: (
     projectId: string,
     body: {
+      idempotency_key?: string;
       client_email: string;
       client_name?: string;
       mode?: "initial" | "followup";
@@ -360,6 +361,7 @@ export const api = {
   sendClarificationEmail: (
     projectId: string,
     body: {
+      idempotency_key?: string;
       client_email: string;
       client_name?: string;
       subject?: string;
@@ -388,8 +390,9 @@ export const api = {
       message: string;
       share_url: string;
       subject: string;
-      body_text: string;
+      body_text?: string;
       collaboration: CollaborationState;
+      duplicate_prevented?: boolean;
     }>(`/api/projects/${projectId}/collaboration/send-email`, {
       method: "POST",
       body: JSON.stringify(body),
