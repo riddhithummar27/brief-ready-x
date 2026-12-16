@@ -462,28 +462,29 @@ function Hero3DCanvasInner() {
       },
     ];
 
-    const popups = popupSpecs.map((spec) => {
+    const popups = popupSpecs.map((spec, idx) => {
       const tex = createPopupBadgeTexture(spec.label, spec.hint, maxAniso, spec.kind);
       const geo = new THREE.PlaneGeometry(spec.scaleW, spec.scaleH);
       const mat = new THREE.MeshBasicMaterial({
         map: tex,
         transparent: true,
-        opacity: 0,
+        opacity: 1,
         depthTest: false,
       });
       const mesh = new THREE.Mesh(geo, mat);
       const baseY = (0.5 - spec.canvasY / CANVAS_H) * faceH + 0.15;
-      mesh.position.set(spec.x, baseY, 0.08);
-      mesh.scale.set(0.72, 0.72, 1);
+      mesh.position.set(spec.x, baseY, 0.3 + idx * 0.025);
+      mesh.scale.set(1, 1, 1);
       mesh.renderOrder = 10;
       docGroup.add(mesh);
-      return { mesh, mat, geo, tex, baseY, uvY: spec.uvY, pop: 0 };
+      return { mat, geo, tex };
     });
 
-    let rafId = 0;
-
-    // Keep the document anchored in one fixed pose; only the scan effect animates.
-    docGroup.rotation.set(0.1, -0.24, -0.035);
+    // Keep the entire 3D illustration front-facing and motionless.
+    docGroup.rotation.set(0, 0, 0);
+    faceMat.uniforms.uBeamUvY.value = -1;
+    beamMat.opacity = 0;
+    glowMat.opacity = 0;
 
     const handleResize = () => {
       const w = canvas.clientWidth;
@@ -499,59 +500,9 @@ function Hero3DCanvasInner() {
 
     window.addEventListener("resize", handleResize);
 
-    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const clock = new THREE.Clock();
-    const CYCLE_DURATION = 6.4;
-
-    const animate = () => {
-      if (!reducedMotion) rafId = requestAnimationFrame(animate);
-      const t = reducedMotion ? 0 : clock.getElapsedTime();
-      const phase = reducedMotion ? 4 : (t + 3.2) % CYCLE_DURATION;
-
-      // Scan beam sweeps strictly inside the paper (UV 0.96 -> 0.04)
-      let beamUvY = 0.04;
-      let beamOpacity = 0.92;
-      let resetStage = false;
-
-      if (phase < 2.8) {
-        const p = phase / 2.8;
-        beamUvY = 0.96 - p * 0.92;
-        beamOpacity = 0.92;
-      } else if (phase < 5.7) {
-        beamUvY = 0.04;
-        beamOpacity = 0.18;
-      } else {
-        resetStage = true;
-        beamUvY = 0.97;
-        beamOpacity = 0.0;
-      }
-
-      faceMat.uniforms.uBeamUvY.value = beamUvY;
-      beamMat.opacity = beamOpacity;
-      glowMat.opacity = beamOpacity * 0.22;
-
-      const beamWorldY = (beamUvY - 0.5) * faceH;
-      scanBeam.position.y = beamWorldY;
-      scanGlow.position.y = beamWorldY;
-
-      popups.forEach((item, idx) => {
-        const shouldShow = !resetStage && beamUvY <= item.uvY + 0.02;
-        const target = shouldShow ? 1 : 0;
-        item.pop = reducedMotion ? target : THREE.MathUtils.lerp(item.pop, target, shouldShow ? 0.12 : 0.18);
-
-        item.mat.opacity = item.pop;
-        const s = 0.72 + item.pop * 0.28;
-        item.mesh.scale.set(s, s, 1);
-        item.mesh.position.z = 0.075 + item.pop * (0.24 + idx * 0.03);
-        item.mesh.position.y = item.baseY;
-      });
-
-      renderer.render(scene, camera);
-    };
-    animate();
+    renderer.render(scene, camera);
 
     return () => {
-      cancelAnimationFrame(rafId);
       window.removeEventListener("resize", handleResize);
       docGeo.dispose();
       docMat.dispose();

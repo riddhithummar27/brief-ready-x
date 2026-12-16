@@ -369,7 +369,7 @@
 .br-hero-grid { background-position: 0 var(--br-hero-drift, 0px); }
 .br-visual { perspective: 1000px; }
 .br-canvas {
-  transform: translateY(calc(var(--br-hero-drift, 0px) * .38));
+  transform: none;
   z-index: 2;
 }
 .br-scene-orbits { position: absolute; inset: 5% 0; pointer-events: none; z-index: 1; }
