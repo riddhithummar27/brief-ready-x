@@ -480,20 +480,10 @@ function Hero3DCanvasInner() {
       return { mesh, mat, geo, tex, baseY, uvY: spec.uvY, pop: 0 };
     });
 
-    let mouseX = 0;
-    let mouseY = 0;
-    let scrollFactor = 0;
     let rafId = 0;
 
-    const handlePointerMove = (e: PointerEvent) => {
-      const rect = canvas.getBoundingClientRect();
-      mouseX = ((e.clientX - rect.left) / rect.width - 0.5) * 2;
-      mouseY = ((e.clientY - rect.top) / rect.height - 0.5) * 2;
-    };
-
-    const handleScroll = () => {
-      scrollFactor = Math.min(window.scrollY / 500, 1);
-    };
+    // Keep the document anchored in one fixed pose; only the scan effect animates.
+    docGroup.rotation.set(0.1, -0.24, -0.035);
 
     const handleResize = () => {
       const w = canvas.clientWidth;
@@ -507,8 +497,6 @@ function Hero3DCanvasInner() {
       }
     };
 
-    canvas.addEventListener("pointermove", handlePointerMove);
-    window.addEventListener("scroll", handleScroll, { passive: true });
     window.addEventListener("resize", handleResize);
 
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -519,19 +507,6 @@ function Hero3DCanvasInner() {
       if (!reducedMotion) rafId = requestAnimationFrame(animate);
       const t = reducedMotion ? 0 : clock.getElapsedTime();
       const phase = reducedMotion ? 4 : (t + 3.2) % CYCLE_DURATION;
-
-      docGroup.rotation.y = THREE.MathUtils.lerp(
-        docGroup.rotation.y,
-        reducedMotion ? -0.2 : -0.24 + mouseX * 0.25 + Math.sin(t * 0.65) * 0.08,
-        0.06
-      );
-      docGroup.rotation.x = THREE.MathUtils.lerp(
-        docGroup.rotation.x,
-        reducedMotion ? 0.09 : 0.1 - mouseY * 0.15 + scrollFactor * 0.18,
-        0.06
-      );
-      docGroup.rotation.z = reducedMotion ? -0.035 : -0.035 + Math.sin(t * 0.55) * 0.018;
-      docGroup.position.y = Math.sin(t * 1.1) * 0.035;
 
       // Scan beam sweeps strictly inside the paper (UV 0.96 -> 0.04)
       let beamUvY = 0.04;
@@ -568,7 +543,7 @@ function Hero3DCanvasInner() {
         const s = 0.72 + item.pop * 0.28;
         item.mesh.scale.set(s, s, 1);
         item.mesh.position.z = 0.075 + item.pop * (0.24 + idx * 0.03);
-        item.mesh.position.y = item.baseY + item.pop * 0.06 + Math.sin(t * 2.2 + idx) * 0.012 * item.pop;
+        item.mesh.position.y = item.baseY;
       });
 
       renderer.render(scene, camera);
@@ -577,8 +552,6 @@ function Hero3DCanvasInner() {
 
     return () => {
       cancelAnimationFrame(rafId);
-      canvas.removeEventListener("pointermove", handlePointerMove);
-      window.removeEventListener("scroll", handleScroll);
       window.removeEventListener("resize", handleResize);
       docGeo.dispose();
       docMat.dispose();
@@ -607,8 +580,8 @@ function Hero3DCanvasInner() {
     <canvas
       ref={canvasRef}
       id="hero-3d-canvas"
-      className="w-full h-[500px] block cursor-grab active:cursor-grabbing"
-      aria-label="Interactive 3D requirement scanning document"
+      className="w-full h-[500px] block cursor-default"
+      aria-label="3D requirement scanning document"
     />
   );
 }
