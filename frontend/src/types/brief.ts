@@ -151,6 +151,34 @@ export interface BriefVersionRecord {
   created_at: string;
 }
 
+export interface ProjectTemplate {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  clarification_focus: string[];
+}
+
+export interface ClientShareLinkRecord {
+  id: string;
+  project_id: string;
+  expires_at: string;
+  revoked_at: string | null;
+  created_at: string;
+  status: "active" | "expired" | "revoked";
+}
+
+export interface ProjectDecisionRecord {
+  id: string;
+  project_id: string;
+  decision_type: "question_answered" | "requirements_approved" | string;
+  subject: string;
+  decision_text: string;
+  actor_name: string;
+  actor_email: string;
+  created_at: string;
+}
+
 export interface AnalyzeEmailDeliveryResult {
   sent: boolean;
   delivery_status: string;

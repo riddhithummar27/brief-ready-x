@@ -433,6 +433,12 @@ class PublicClarificationAnswer(BaseModel):
 
 class PublicClarificationSubmitRequest(BaseModel):
     answers: List[PublicClarificationAnswer] = Field(..., min_length=1)
+    client_name: str = Field(default="", max_length=120)
+    client_email: str = Field(default="", max_length=200)
+
+
+class ProjectShareLinkCreateRequest(BaseModel):
+    expires_in_days: int = Field(default=30, ge=1, le=365)
 
 
 class RiskUpdateRequest(BaseModel):

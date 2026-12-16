@@ -15,6 +15,9 @@ import type {
   RequirementRecord,
   RiskRecord,
   ScopeChangeAlert,
+  ClientShareLinkRecord,
+  ProjectDecisionRecord,
+  ProjectTemplate,
 } from "@/types/brief";
 
 function resolveApiUrl(path: string): string {
@@ -110,6 +113,30 @@ export const api = {
   loadDemoProject: () => request<ProjectDetail>("/api/demo/load", { method: "POST" }),
 
   getProject: (projectId: string) => request<ProjectDetail>(`/api/projects/${projectId}`),
+
+  listProjectTemplates: () => request<{ templates: ProjectTemplate[] }>("/api/project-templates"),
+
+  listClientShareLinks: (projectId: string) =>
+    request<{ links: ClientShareLinkRecord[] }>(`/api/projects/${projectId}/questions/share-links`),
+
+  revokeClientShareLink: (projectId: string, linkId: string) =>
+    request<{ link: { id: string; revoked_at: string; status: string } }>(
+      `/api/projects/${projectId}/questions/share-links/${linkId}`, { method: "DELETE" }
+    ),
+
+  listProjectDecisions: (projectId: string) =>
+    request<{ decisions: ProjectDecisionRecord[] }>(`/api/projects/${projectId}/decisions`),
+
+  compareVersions: (projectId: string, baseVersionId: string, targetVersionId: string) =>
+    request<{
+      scope_summary: string;
+      base_version: { id: string; version_number: number; change_summary: string };
+      target_version: { id: string; version_number: number; change_summary: string };
+      added: RequirementRecord[];
+      removed: RequirementRecord[];
+      changed: Array<{ code: string; title: string; changes: Record<string, { before: unknown; after: unknown }> }>;
+      section_changes: Array<{ id: string; title: string; change: "added" | "removed" | "updated" }>;
+    }>(`/api/projects/${projectId}/versions/compare?base_version_id=${encodeURIComponent(baseVersionId)}&target_version_id=${encodeURIComponent(targetVersionId)}`),
 
   updateProject: (projectId: string, body: { name?: string; status?: string }) =>
     request<{ project: ProjectSummary }>(`/api/projects/${projectId}`, {
@@ -213,10 +240,13 @@ export const api = {
   deleteQuestion: (questionId: string) =>
     request<void>(`/api/questions/${questionId}`, { method: "DELETE" }),
 
-  createClarificationShareLink: (projectId: string) =>
-    request<{ share_token: string; share_path: string }>(`/api/projects/${projectId}/questions/share-link`, {
-      method: "POST",
-    }),
+  createClarificationShareLink: (projectId: string, expiresInDays = 30) =>
+    request<{ id: string; share_token: string; share_path: string; expires_at: string }>(
+      `/api/projects/${projectId}/questions/share-link`, {
+        method: "POST",
+        body: JSON.stringify({ expires_in_days: expiresInDays }),
+      }
+    ),
 
   getPublicClarification: (token: string) =>
     request<{
@@ -231,7 +261,8 @@ export const api = {
 
   submitPublicClarification: (
     token: string,
-    answers: Array<{ question_id: string; client_answer: string }>
+    answers: Array<{ question_id: string; client_answer: string }>,
+    client?: { client_name?: string; client_email?: string }
   ) =>
     request<{
       updated_count: number;
@@ -248,7 +279,7 @@ export const api = {
       approved_by_client_at?: string | null;
     }>(`/api/public/clarify/${token}/submit`, {
       method: "POST",
-      body: JSON.stringify({ answers }),
+      body: JSON.stringify({ answers, ...client }),
     }),
 
   approvePublicRequirements: (
@@ -580,6 +611,21 @@ export const api = {
       textPreview = await blob.text();
     }
     return { blob, filename, textPreview };
+  },
+
+  exportIssues: async (
+    projectId: string,
+    provider: "jira" | "linear" | "github"
+  ): Promise<{ blob: Blob; filename: string }> => {
+    const headers = await buildHeaders(false);
+    const res = await fetch(resolveApiUrl(`/api/projects/${projectId}/issue-export/${provider}`), { headers });
+    if (!res.ok) {
+      let message = `Issue export failed (${res.status})`;
+      try { message = (await res.json()).detail || message; } catch { /* keep fallback */ }
+      throw new ApiError(message, res.status);
+    }
+    const match = /filename="?([^";]+)"?/i.exec(res.headers.get("Content-Disposition") || "");
+    return { blob: await res.blob(), filename: match?.[1] || `briefready-${provider}-issues` };
   },
 
   getProjectBlueprint: (projectId: string) =>

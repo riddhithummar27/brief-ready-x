@@ -330,7 +330,7 @@ export function AnalysisWorkspace({
 
   if (isLoading) {
     return (
-      <AppShell title="Loading Workspace...">
+      <AppShell projectId={projectId} title="Loading Workspace...">
         <Card className="p-10 text-center text-sm text-ink-secondary">
           Hydrating evidence-grounded project workspace...
         </Card>
@@ -340,7 +340,7 @@ export function AnalysisWorkspace({
 
   if (error || !data) {
     return (
-      <AppShell title="Workspace Not Found">
+      <AppShell projectId={projectId} title="Workspace Not Found">
         <Card className="p-10 text-center space-y-3">
           <p className="text-sm text-[#C94848]">
             {error instanceof Error ? error.message : "Unable to load project."}

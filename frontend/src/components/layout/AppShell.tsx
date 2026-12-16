@@ -8,6 +8,7 @@ import {
   Bot,
   FilePlus2,
   FolderOpen,
+  History,
   HelpCircle,
   Layers,
   LayoutDashboard,
@@ -57,26 +58,51 @@ export function AppShell({
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const [isAuthed, setIsAuthed] = useState(false);
+  const [demoAllowed, setDemoAllowed] = useState(false);
 
   useEffect(() => {
-    const sync = () => {
+    let active = true;
+    const redirect = () => {
+      const target = pathname && pathname !== "/" ? pathname : "/dashboard";
+      routerRef.current.replace(`/login?next=${encodeURIComponent(target)}`);
+    };
+    const sync = async () => {
       const ok = hasAuthenticatedSession();
       setIsAuthed(ok);
       setAuthUser(getStoredAuthUser());
-      setAuthChecked(true);
-      if (!ok) {
-        const target = pathname && pathname !== "/" ? pathname : "/dashboard";
-        routerRef.current.replace(`/login?next=${encodeURIComponent(target)}`);
+      setDemoAllowed(false);
+      if (ok) {
+        setAuthChecked(true);
+        return;
+      }
+      setAuthChecked(false);
+      if (projectId) {
+        try {
+          const detail = await api.getProject(projectId);
+          if (!active) return;
+          if (detail.project.is_demo) {
+            setDemoAllowed(true);
+            setAuthChecked(true);
+            return;
+          }
+        } catch {
+          if (!active) return;
+        }
+      }
+      if (active) {
+        setAuthChecked(true);
+        redirect();
       }
     };
-    sync();
+    void sync();
     window.addEventListener("brx-auth-changed", sync);
     window.addEventListener("storage", sync);
     return () => {
+      active = false;
       window.removeEventListener("brx-auth-changed", sync);
       window.removeEventListener("storage", sync);
     };
-  }, [pathname]);
+  }, [pathname, projectId]);
   const {
     activeProjectId,
     darkMode,
@@ -92,7 +118,7 @@ export function AppShell({
       typeof api?.listProjects === "function"
         ? api.listProjects()
         : Promise.resolve({ projects: [], session_id: "" }),
-    enabled: authChecked && isAuthed,
+    enabled: authChecked && (isAuthed || demoAllowed),
     staleTime: 30_000,
   });
 
@@ -128,6 +154,12 @@ export function AppShell({
       icon: HelpCircle,
       badge: unresolvedTotal > 0 ? unresolvedTotal : undefined,
       match: (p: string) => p.includes("/questions"),
+    },
+    {
+      href: targetProjectId ? `/projects/${targetProjectId}/decisions` : "/projects",
+      label: "Decision History",
+      icon: History,
+      match: (p: string) => p.includes("/decisions"),
     },
     {
       href: targetProjectId ? `/projects/${targetProjectId}/send-mail` : "/projects",
@@ -280,7 +312,7 @@ export function AppShell({
     </div>
   );
 
-  if (!authChecked || !isAuthed) {
+  if (!authChecked || (!isAuthed && !demoAllowed)) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#F7F8FA] dark:bg-[#0F1629] text-[#555F72] dark:text-[#A1ABC2]">
         <div className="flex items-center gap-2.5 text-sm font-medium">

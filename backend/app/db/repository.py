@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -251,6 +252,30 @@ class BriefRepository:
                     is_read INTEGER DEFAULT 0,
                     created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS client_share_links (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    token_hash TEXT NOT NULL UNIQUE,
+                    expires_at TEXT NOT NULL,
+                    revoked_at TEXT,
+                    created_by_user_id TEXT,
+                    owner_session_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_client_share_links_project
+                    ON client_share_links(project_id, created_at DESC);
+                CREATE TABLE IF NOT EXISTS project_decisions (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    decision_type TEXT NOT NULL,
+                    subject TEXT NOT NULL,
+                    decision_text TEXT NOT NULL,
+                    actor_name TEXT NOT NULL DEFAULT '',
+                    actor_email TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_project_decisions_project
+                    ON project_decisions(project_id, created_at DESC);
                 CREATE TABLE IF NOT EXISTS users (
                     id TEXT PRIMARY KEY,
                     full_name TEXT DEFAULT '',
@@ -1435,6 +1460,15 @@ class BriefRepository:
 
         ans_text = str(clean.get("client_answer") or "").strip()
         if ans_text and updated.get("status") == "answered":
+            if ans_text != str(row.get("client_answer") or "").strip():
+                self._record_project_decision(
+                    row["project_id"],
+                    "question_answered",
+                    updated.get("question_text") or "Clarification answered",
+                    ans_text,
+                    actor.get("user_name") or "Project team member",
+                    actor.get("user_email") or "",
+                )
             self._apply_answers_and_scope_alerts(row["project_id"], actor, [(updated, ans_text)], trigger_regenerate=False)
         else:
             self._recompute_project_completeness(row["project_id"], actor)
@@ -1597,6 +1631,16 @@ class BriefRepository:
         detail = self.get_project_detail(project_id, actor)
         reqs = detail["requirements"]
         orig_text = (detail.get("original_request") or {}).get("raw_text") or ""
+        for question, answer in answered_pairs:
+            self._record_project_decision(
+                project_id,
+                "question_answered",
+                question["question_text"],
+                answer,
+                client_name.strip(),
+                client_email.strip(),
+            )
+
         updated_requirements_count = 0
 
         for q_obj, ans in answered_pairs:
@@ -1683,6 +1727,144 @@ class BriefRepository:
                 conn.execute("DELETE FROM client_questions WHERE id = ?", (question_id,))
         self._recompute_project_completeness(pid, actor)
 
+    @staticmethod
+    def _share_token_hash(token: str) -> str:
+        return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+    def create_client_share_link(self, project_id: str, actor: dict, expires_in_days: int = 30) -> Dict[str, Any]:
+        """Rotate a project's public clarification link and return the new token once."""
+        if expires_in_days < 1 or expires_in_days > 365:
+            raise HTTPException(status_code=400, detail="Link expiry must be between 1 and 365 days.")
+        self.get_project_raw(project_id, actor)
+        now = datetime.now(timezone.utc)
+        now_text = now.isoformat()
+        expires_at = (now + timedelta(days=expires_in_days)).isoformat()
+        token = secrets.token_urlsafe(32)
+        row = {
+            "id": _new_uuid(),
+            "project_id": project_id,
+            "token_hash": self._share_token_hash(token),
+            "expires_at": expires_at,
+            "revoked_at": None,
+            "created_by_user_id": actor.get("user_id"),
+            "owner_session_id": actor["session_id"],
+            "created_at": now_text,
+        }
+        if self.use_supabase:
+            self._supabase.table("client_share_links").update({"revoked_at": now_text}).eq(
+                "project_id", project_id
+            ).is_("revoked_at", "null").execute()
+            self._supabase.table("client_share_links").insert(row).execute()
+        else:
+            with self._conn() as conn:
+                conn.execute(
+                    "UPDATE client_share_links SET revoked_at = ? WHERE project_id = ? AND revoked_at IS NULL",
+                    (now_text, project_id),
+                )
+                conn.execute(
+                    """INSERT INTO client_share_links
+                       (id, project_id, token_hash, expires_at, revoked_at, created_by_user_id, owner_session_id, created_at)
+                       VALUES (?, ?, ?, ?, NULL, ?, ?, ?)""",
+                    (row["id"], project_id, row["token_hash"], expires_at, actor.get("user_id"), actor["session_id"], now_text),
+                )
+        self.add_activity(project_id, actor, "client_link_created", "Created a client clarification link", f"Expires {expires_at}")
+        return {"id": row["id"], "share_token": token, "expires_at": expires_at, "created_at": now_text}
+
+    def list_client_share_links(self, project_id: str, actor: dict) -> List[Dict[str, Any]]:
+        self.get_project_raw(project_id, actor)
+        if self.use_supabase:
+            rows = self._supabase.table("client_share_links").select(
+                "id,project_id,expires_at,revoked_at,created_at"
+            ).eq("project_id", project_id).order("created_at", desc=True).limit(20).execute().data or []
+        else:
+            with self._conn() as conn:
+                rows = [dict(r) for r in conn.execute(
+                    "SELECT id, project_id, expires_at, revoked_at, created_at FROM client_share_links WHERE project_id = ? ORDER BY created_at DESC LIMIT 20",
+                    (project_id,),
+                ).fetchall()]
+        now = datetime.now(timezone.utc)
+        for row in rows:
+            expiry = datetime.fromisoformat(row["expires_at"].replace("Z", "+00:00"))
+            row["status"] = "revoked" if row.get("revoked_at") else "expired" if expiry <= now else "active"
+        return rows
+
+    def revoke_client_share_link(self, project_id: str, link_id: str, actor: dict) -> Dict[str, Any]:
+        self.get_project_raw(project_id, actor)
+        now = _utc_now()
+        if self.use_supabase:
+            result = self._supabase.table("client_share_links").update({"revoked_at": now}).eq(
+                "id", link_id
+            ).eq("project_id", project_id).is_("revoked_at", "null").execute()
+            if not result.data:
+                raise HTTPException(status_code=404, detail="Active client link not found.")
+        else:
+            with self._conn() as conn:
+                cursor = conn.execute(
+                    "UPDATE client_share_links SET revoked_at = ? WHERE id = ? AND project_id = ? AND revoked_at IS NULL",
+                    (now, link_id, project_id),
+                )
+                if cursor.rowcount == 0:
+                    raise HTTPException(status_code=404, detail="Active client link not found.")
+        self.add_activity(project_id, actor, "client_link_revoked", "Revoked a client clarification link")
+        return {"id": link_id, "revoked_at": now, "status": "revoked"}
+
+    def resolve_client_share_link(self, token: str) -> Dict[str, Any]:
+        token_hash = self._share_token_hash(token)
+        if self.use_supabase:
+            rows = self._supabase.table("client_share_links").select(
+                "id,project_id,expires_at,revoked_at"
+            ).eq("token_hash", token_hash).limit(1).execute().data or []
+            row = rows[0] if rows else None
+        else:
+            with self._conn() as conn:
+                found = conn.execute(
+                    "SELECT id, project_id, expires_at, revoked_at FROM client_share_links WHERE token_hash = ?",
+                    (token_hash,),
+                ).fetchone()
+                row = dict(found) if found else None
+        if not row or row.get("revoked_at") or datetime.fromisoformat(
+            row["expires_at"].replace("Z", "+00:00")
+        ) <= datetime.now(timezone.utc):
+            raise HTTPException(status_code=404, detail="This client link is invalid, expired, or revoked.")
+        return row
+
+    def _record_project_decision(
+        self,
+        project_id: str,
+        decision_type: str,
+        subject: str,
+        decision_text: str,
+        actor_name: str = "",
+        actor_email: str = "",
+    ) -> None:
+        row = {
+            "id": _new_uuid(), "project_id": project_id, "decision_type": decision_type,
+            "subject": subject, "decision_text": decision_text,
+            "actor_name": actor_name[:120], "actor_email": actor_email[:200], "created_at": _utc_now(),
+        }
+        if self.use_supabase:
+            self._supabase.table("project_decisions").insert(row).execute()
+        else:
+            with self._conn() as conn:
+                conn.execute(
+                    """INSERT INTO project_decisions
+                       (id, project_id, decision_type, subject, decision_text, actor_name, actor_email, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    tuple(row[k] for k in ("id", "project_id", "decision_type", "subject", "decision_text", "actor_name", "actor_email", "created_at")),
+                )
+
+    def list_project_decisions(self, project_id: str, actor: dict) -> List[Dict[str, Any]]:
+        self.get_project_raw(project_id, actor)
+        if self.use_supabase:
+            return self._supabase.table("project_decisions").select("*").eq(
+                "project_id", project_id
+            ).order("created_at", desc=True).limit(200).execute().data or []
+        with self._conn() as conn:
+            return [dict(r) for r in conn.execute(
+                "SELECT * FROM project_decisions WHERE project_id = ? ORDER BY created_at DESC LIMIT 200",
+                (project_id,),
+            ).fetchall()]
+
     def get_public_clarification_bundle(self, project_id: str) -> Dict[str, Any]:
         """Return ONLY public-safe clarification & requirement-approval data (never raw private emails/internal risks)."""
         if self.use_supabase:
@@ -1763,6 +1945,15 @@ class BriefRepository:
         }
         now = _utc_now()
         clean_codes = sorted({c.strip().upper() for c in approved_codes if c.strip()})
+        project_detail = self.get_project_detail(project_id, owner_actor)
+        valid_codes = {
+            (item.get("code") or "").strip().upper()
+            for item in project_detail.get("requirements", [])
+            if item.get("classification") in ("confirmed", "unclear") or item.get("status") == "resolved"
+        }
+        invalid_codes = sorted(set(clean_codes) - valid_codes)
+        if invalid_codes:
+            raise HTTPException(status_code=400, detail="Approval contains requirements that are not part of this project.")
         self.update_collaboration_state(
             project_id,
             owner_actor,
@@ -1771,6 +1962,14 @@ class BriefRepository:
                 "approved_by_client_at": now,
                 "client_approval_note": approval_note.strip(),
             },
+        )
+        self._record_project_decision(
+            project_id,
+            "requirements_approved",
+            "Requirement approval",
+            ", ".join(clean_codes) or "No requirements selected",
+            client_name.strip(),
+            client_email.strip(),
         )
         # Mark explicitly approved items as resolved if still open/confirmed
         detail = self.get_project_detail(project_id, owner_actor)
@@ -1803,7 +2002,13 @@ class BriefRepository:
             **self.get_public_clarification_bundle(project_id),
         }
 
-    def submit_public_clarification_answers(self, project_id: str, answers: List[Dict[str, str]]) -> Dict[str, Any]:
+    def submit_public_clarification_answers(
+        self,
+        project_id: str,
+        answers: List[Dict[str, str]],
+        client_name: str = "",
+        client_email: str = "",
+    ) -> Dict[str, Any]:
         bundle = self.get_public_clarification_bundle(project_id)
         q_map = {q["id"]: q for q in bundle["questions"]}
         now = _utc_now()
@@ -1849,6 +2054,16 @@ class BriefRepository:
                         )
                         updated_count += 1
                         answered_pairs.append((q_map[qid], ans))
+
+        for question, answer in answered_pairs:
+            self._record_project_decision(
+                project_id,
+                "question_answered",
+                question.get("question_text") or "Clarification answered",
+                answer,
+                client_name.strip(),
+                client_email.strip(),
+            )
 
         updated_requirements_count = 0
         completeness_score = None

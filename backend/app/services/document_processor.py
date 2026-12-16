@@ -141,7 +141,10 @@ async def process_uploaded_file(file: UploadFile) -> ExtractedDocument:
     filename = file.filename or "uploaded_request.txt"
     ext = _detect_extension(filename)
 
-    raw_bytes = await file.read()
+    # Read only one byte beyond the configured cap. Reading the complete upload
+    # first would let a large multipart file consume unbounded application memory
+    # before the size check below could reject it.
+    raw_bytes = await file.read(settings.max_upload_size + 1)
     size_bytes = len(raw_bytes)
     if size_bytes == 0:
         raise HTTPException(

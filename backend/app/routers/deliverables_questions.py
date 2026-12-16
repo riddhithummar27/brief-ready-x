@@ -7,9 +7,7 @@ import html
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.core.security import (
-    create_clarification_share_token,
     get_actor_context,
-    verify_clarification_share_token,
 )
 from app.db.repository import BriefRepository, get_repository
 from app.schemas.analysis import (
@@ -22,6 +20,7 @@ from app.schemas.analysis import (
     ImpactPreviewRequest,
     PublicClarificationSubmitRequest,
     PublicRequirementApprovalRequest,
+    ProjectShareLinkCreateRequest,
     QuestionCreateRequest,
     QuestionUpdateRequest,
     RiskUpdateRequest,
@@ -105,12 +104,33 @@ async def delete_question(
 @router.post("/projects/{project_id}/questions/share-link")
 async def create_question_share_link(
     project_id: str,
+    body: ProjectShareLinkCreateRequest = ProjectShareLinkCreateRequest(),
     actor: dict = Depends(get_actor_context),
     repo: BriefRepository = Depends(get_repository),
 ):
     repo.get_project_raw(project_id, actor)
-    token = create_clarification_share_token(project_id)
-    return {"share_token": token, "share_path": f"/clarify/{token}"}
+    created = repo.create_client_share_link(project_id, actor, body.expires_in_days)
+    token = created["share_token"]
+    return {**created, "share_path": f"/clarify/{token}"}
+
+
+@router.get("/projects/{project_id}/questions/share-links")
+async def list_question_share_links(
+    project_id: str,
+    actor: dict = Depends(get_actor_context),
+    repo: BriefRepository = Depends(get_repository),
+):
+    return {"links": repo.list_client_share_links(project_id, actor)}
+
+
+@router.delete("/projects/{project_id}/questions/share-links/{link_id}")
+async def revoke_question_share_link(
+    project_id: str,
+    link_id: str,
+    actor: dict = Depends(get_actor_context),
+    repo: BriefRepository = Depends(get_repository),
+):
+    return {"link": repo.revoke_client_share_link(project_id, link_id, actor)}
 
 
 @router.get("/public/clarify/{token}")
@@ -118,7 +138,7 @@ async def get_public_clarification(
     token: str,
     repo: BriefRepository = Depends(get_repository),
 ):
-    project_id = verify_clarification_share_token(token)
+    project_id = repo.resolve_client_share_link(token)["project_id"]
     return repo.get_public_clarification_bundle(project_id)
 
 
@@ -128,9 +148,9 @@ async def submit_public_clarification(
     body: PublicClarificationSubmitRequest,
     repo: BriefRepository = Depends(get_repository),
 ):
-    project_id = verify_clarification_share_token(token)
+    project_id = repo.resolve_client_share_link(token)["project_id"]
     return repo.submit_public_clarification_answers(
-        project_id, [a.model_dump() for a in body.answers]
+        project_id, [a.model_dump() for a in body.answers], body.client_name, body.client_email
     )
 
 
@@ -140,7 +160,7 @@ async def approve_public_requirements_endpoint(
     body: PublicRequirementApprovalRequest,
     repo: BriefRepository = Depends(get_repository),
 ):
-    project_id = verify_clarification_share_token(token)
+    project_id = repo.resolve_client_share_link(token)["project_id"]
     return repo.approve_public_requirements(
         project_id=project_id,
         approved_codes=body.approved_codes,
@@ -169,6 +189,15 @@ async def get_project_collaboration(
             "user_masked": (smtp_cfg["user"][:3] + "***" + smtp_cfg["user"][smtp_cfg["user"].find("@"):]) if "@" in smtp_cfg["user"] else ("configured" if smtp_cfg["user"] else ""),
         },
     }
+
+
+@router.get("/projects/{project_id}/decisions")
+async def get_project_decisions(
+    project_id: str,
+    actor: dict = Depends(get_actor_context),
+    repo: BriefRepository = Depends(get_repository),
+):
+    return {"decisions": repo.list_project_decisions(project_id, actor)}
 
 
 @router.patch("/projects/{project_id}/collaboration")
@@ -201,7 +230,7 @@ async def compose_project_clarification_email(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     detail = repo.get_project_detail(project_id, actor)
-    token = create_clarification_share_token(project_id)
+    token = repo.create_client_share_link(project_id, actor)["share_token"]
     base = (body.portal_base_url or "http://localhost:3000").rstrip("/")
     share_url = f"{base}/clarify/{token}"
     draft = await compose_personalized_clarification_email(
@@ -231,7 +260,7 @@ async def send_project_clarification_email(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     detail = repo.get_project_detail(project_id, actor)
-    token = create_clarification_share_token(project_id)
+    token = repo.create_client_share_link(project_id, actor)["share_token"]
     base = (body.portal_base_url or "http://localhost:3000").rstrip("/")
     share_url = f"{base}/clarify/{token}"
 

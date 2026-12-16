@@ -19,7 +19,7 @@ from slowapi.errors import RateLimitExceeded
 
 from app.core.config import configure_logging, get_settings
 from app.core.security import limiter
-from app.routers import analyze, auth, blueprint, brief_versions, chat, deliverables_questions, projects, requirements
+from app.routers import analyze, auth, blueprint, brief_versions, chat, deliverables_questions, issue_exports, projects, requirements, templates
 
 logger = configure_logging()
 settings = get_settings()
@@ -90,3 +90,5 @@ app.include_router(deliverables_questions.router)
 app.include_router(brief_versions.router)
 app.include_router(blueprint.router)
 app.include_router(chat.router)
+app.include_router(templates.router)
+app.include_router(issue_exports.router)

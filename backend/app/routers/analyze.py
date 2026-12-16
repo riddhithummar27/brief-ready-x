@@ -11,7 +11,6 @@ from pydantic import ValidationError
 
 from app.core.config import get_settings
 from app.core.security import (
-    create_clarification_share_token,
     get_actor_context,
     limiter,
     sanitize_text_input,
@@ -154,7 +153,7 @@ async def analyze_project_request(
 
     if should_send_email and clean_client_email:
         project_id = saved["project"]["id"]
-        token = create_clarification_share_token(project_id)
+        token = repo.create_client_share_link(project_id, actor)["share_token"]
         share_url = f"{final_portal_base.rstrip('/')}/clarify/{token}"
         try:
             draft = await compose_personalized_clarification_email(

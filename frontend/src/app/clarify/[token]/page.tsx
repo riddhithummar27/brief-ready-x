@@ -7,6 +7,7 @@ import { BriefReadyLogo } from "@/components/brand/BriefReadyLogo";
 import { Badge, Button, Card, PriorityBadge, Textarea } from "@/components/ui/primitives";
 import { api } from "@/lib/api";
 import type { ClientQuestionRecord } from "@/types/brief";
+import type { PublicRequirementReviewItem } from "@/types/brief";
 
 export default function PublicClarificationPage({ params }: { params: { token: string } }) {
   const [loading, setLoading] = useState(true);
@@ -14,7 +15,13 @@ export default function PublicClarificationPage({ params }: { params: { token: s
   const [validationNote, setValidationNote] = useState<string | null>(null);
   const [projectName, setProjectName] = useState("");
   const [category, setCategory] = useState("");
+  const [clientName, setClientName] = useState("");
+  const [clientEmail, setClientEmail] = useState("");
   const [questions, setQuestions] = useState<ClientQuestionRecord[]>([]);
+  const [reviewRequirements, setReviewRequirements] = useState<PublicRequirementReviewItem[]>([]);
+  const [approvedCodes, setApprovedCodes] = useState<string[]>([]);
+  const [approvalNote, setApprovalNote] = useState("");
+  const [approving, setApproving] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
   const [viewMode, setViewMode] = useState<"form" | "submitted" | "thankyou">("form");
@@ -32,6 +39,8 @@ export default function PublicClarificationPage({ params }: { params: { token: s
         setProjectName(res.project_name);
         setCategory(res.category);
         setQuestions(res.questions);
+        setReviewRequirements(res.requirements_for_approval || []);
+        setApprovedCodes(res.approved_requirement_codes || []);
         const init: Record<string, string> = {};
         res.questions.forEach((q) => {
           init[q.id] = q.client_answer || "";
@@ -43,6 +52,26 @@ export default function PublicClarificationPage({ params }: { params: { token: s
       })
       .finally(() => setLoading(false));
   }, [params.token]);
+
+  const handleApprove = async () => {
+    setValidationNote(null);
+    setApproving(true);
+    try {
+      const res = await api.approvePublicRequirements(params.token, {
+        client_name: clientName,
+        client_email: clientEmail,
+        approved_codes: approvedCodes,
+        approval_note: approvalNote,
+      });
+      setApprovedCodes(res.approved_requirement_codes);
+      setReviewRequirements(res.requirements_for_approval || reviewRequirements);
+      setValidationNote(`Approval recorded for ${res.approved_count} requirement(s).`);
+    } catch (err) {
+      setValidationNote(err instanceof Error ? err.message : "Could not record approval.");
+    } finally {
+      setApproving(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -57,7 +86,10 @@ export default function PublicClarificationPage({ params }: { params: { token: s
 
     setSubmitting(true);
     try {
-      const res = await api.submitPublicClarification(params.token, answers);
+      const res = await api.submitPublicClarification(params.token, answers, {
+        client_name: clientName,
+        client_email: clientEmail,
+      });
       setQuestions(res.questions);
       const synced: Record<string, string> = {};
       res.questions.forEach((q) => {
@@ -269,6 +301,51 @@ export default function PublicClarificationPage({ params }: { params: { token: s
                 />
               </Card>
             ))}
+
+            {reviewRequirements.length > 0 && (
+              <Card className="p-5 space-y-3 border-[#20A779]/40">
+                <div>
+                  <h2 className="font-heading font-bold text-sm text-[#172443]">Review and approve requirements</h2>
+                  <p className="text-xs text-[#798398] mt-1">Your approval records the selected scope for the project team.</p>
+                </div>
+                <div className="space-y-2">
+                  {reviewRequirements.map((req) => (
+                    <label key={req.code} className="flex items-start gap-3 rounded-lg border border-[#E2E6F0] p-3 text-sm">
+                      <input type="checkbox" checked={approvedCodes.includes(req.code)} onChange={(e) => setApprovedCodes((current) => e.target.checked ? Array.from(new Set([...current, req.code])) : current.filter((code) => code !== req.code))} className="mt-0.5 accent-[#20A779]" />
+                      <span><strong>{req.code} · {req.title}</strong><span className="block text-xs text-[#798398] mt-1">{req.description}</span></span>
+                    </label>
+                  ))}
+                </div>
+                <Textarea rows={2} value={approvalNote} onChange={(e) => setApprovalNote(e.target.value)} placeholder="Optional approval note" />
+                <div className="flex justify-end">
+                  <Button type="button" disabled={approving} onClick={handleApprove} className="bg-[#20A779] hover:bg-[#16845F] text-white">
+                    <CheckCircle2 className="w-4 h-4" /> {approving ? "Recording..." : "Approve Selected Scope"}
+                  </Button>
+                </div>
+              </Card>
+            )}
+
+            <Card className="p-5 space-y-3">
+              <h2 className="font-heading font-bold text-sm text-[#172443]">Your details (optional)</h2>
+              <p className="text-xs text-[#798398]">These identify who provided each decision in the project history.</p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <input
+                  value={clientName}
+                  onChange={(e) => setClientName(e.target.value)}
+                  placeholder="Your name"
+                  maxLength={120}
+                  className="w-full rounded-lg border border-[#C4C5D8] bg-white px-3 py-2 text-sm text-[#20283A]"
+                />
+                <input
+                  type="email"
+                  value={clientEmail}
+                  onChange={(e) => setClientEmail(e.target.value)}
+                  placeholder="Email address"
+                  maxLength={200}
+                  className="w-full rounded-lg border border-[#C4C5D8] bg-white px-3 py-2 text-sm text-[#20283A]"
+                />
+              </div>
+            </Card>
 
             <div className="flex justify-end">
               <Button

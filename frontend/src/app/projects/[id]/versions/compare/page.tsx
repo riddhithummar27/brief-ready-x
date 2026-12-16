@@ -27,24 +27,14 @@ export default function VersionComparePage({ params }: { params: { id: string } 
     }
   }, [versions]);
 
-  const baseVer = versions.find((v) => v.id === baseId);
-  const targetVer = versions.find((v) => v.id === targetId);
-
-  const baseReqs = new Map((baseVer?.requirements_snapshot || []).map((r) => [r.code, r]));
-  const targetReqs = new Map((targetVer?.requirements_snapshot || []).map((r) => [r.code, r]));
-
-  const added = Array.from(targetReqs.values()).filter((r) => !baseReqs.has(r.code));
-  const removed = Array.from(baseReqs.values()).filter((r) => !targetReqs.has(r.code));
-  const modified = Array.from(targetReqs.values()).filter((r) => {
-    const prev = baseReqs.get(r.code);
-    return (
-      prev &&
-      (prev.title !== r.title ||
-        prev.description !== r.description ||
-        prev.classification !== r.classification ||
-        prev.status !== r.status)
-    );
+  const { data: diff, isLoading: isDiffLoading } = useQuery({
+    queryKey: ["version-diff", params.id, baseId, targetId],
+    queryFn: () => api.compareVersions(params.id, baseId, targetId),
+    enabled: Boolean(baseId && targetId),
   });
+  const added = diff?.added || [];
+  const removed = diff?.removed || [];
+  const modified = diff?.changed || [];
 
   return (
     <AppShell
@@ -94,6 +84,11 @@ export default function VersionComparePage({ params }: { params: { id: string } 
             </div>
           </Card>
 
+          <Card className="p-4 border-[#315EF5]/25 bg-[#EAF0FF]/50">
+            <p className="text-xs font-semibold text-[#172443]">Scope change summary</p>
+            <p className="text-sm text-[#555F72] mt-1">{isDiffLoading ? "Comparing saved versions…" : diff?.scope_summary || "Choose versions to compare."}</p>
+          </Card>
+
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <Card className="p-5 space-y-2">
               <Badge variant="mint">ADDED ({added.length})</Badge>
@@ -127,13 +122,10 @@ export default function VersionComparePage({ params }: { params: { id: string } 
                 <p className="text-xs text-ink-secondary">No modified requirements.</p>
               ) : (
                 modified.map((r) => {
-                  const prev = baseReqs.get(r.code)!;
                   return (
                     <div key={r.code} className="text-xs text-ink border-b border-border pb-1.5">
                       <strong>{r.code}</strong>: {r.title}
-                      <div className="text-[11px] font-mono text-ink-secondary">
-                        {prev.status} &rarr; {r.status} | {prev.classification} &rarr; {r.classification}
-                      </div>
+                      {Object.entries(r.changes).map(([field, values]) => <div key={field} className="text-[11px] font-mono text-ink-secondary">{field}: {String(values.before ?? "—")} → {String(values.after ?? "—")}</div>)}
                     </div>
                   );
                 })
@@ -145,18 +137,14 @@ export default function VersionComparePage({ params }: { params: { id: string } 
             <h3 className="font-heading font-bold text-sm text-ink flex items-center gap-2">
               <GitCompare className="w-4 h-4 text-[#4169E1]" /> Brief Section Comparison
             </h3>
-            {(targetVer?.brief_snapshot || []).map((sec) => {
-              const oldSec = (baseVer?.brief_snapshot || []).find((s) => s.id === sec.id);
-              const changed = !oldSec || oldSec.content !== sec.content;
+            {(diff?.section_changes || []).length === 0 ? <p className="text-xs text-ink-secondary">No brief section changes.</p> : (diff?.section_changes || []).map((sec) => {
               return (
                 <div
                   key={sec.id}
                   className="rounded-xl border border-border bg-background/60 p-3 flex items-center justify-between"
                 >
                   <span className="text-xs font-semibold text-ink">{sec.title}</span>
-                  <Badge variant={changed ? "amber" : "neutral"}>
-                    {changed ? "MODIFIED" : "UNCHANGED"}
-                  </Badge>
+                  <Badge variant={sec.change === "removed" ? "coral" : sec.change === "added" ? "mint" : "amber"}>{sec.change.toUpperCase()}</Badge>
                 </div>
               );
             })}
