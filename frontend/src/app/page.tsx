@@ -46,15 +46,14 @@ export default function LandingPage() {
             <a href="#preview">Live preview</a>
           </nav>
           <div className="br-header-actions">
-            <Link href="/dashboard" className="br-nav-workspace">Open Workspace</Link>
-            <Link href="/login" className="br-login">Log in</Link>
+            <Link href="/login" className="br-signin">Sign in</Link>
             <Link href="/analyze" className="br-nav-cta">Analyze a Requirement <ArrowRight size={15} /></Link>
             <details className="br-mobile-menu">
               <summary aria-label="Open navigation"><Menu size={20} /></summary>
               <nav aria-label="Mobile navigation">
                 <a href="#intelligence">Intelligence</a><a href="#workflow">Workflow</a>
-                <a href="#preview">Live preview</a><Link href="/dashboard">Open Workspace</Link>
-                <Link href="/login">Log in</Link><Link href="/analyze">Analyze a Requirement</Link>
+                <a href="#preview">Live preview</a>
+                <Link href="/login">Sign in</Link><Link href="/analyze">Analyze a Requirement</Link>
               </nav>
             </details>
           </div>
