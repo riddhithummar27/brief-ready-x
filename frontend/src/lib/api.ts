@@ -18,6 +18,7 @@ import type {
   ClientShareLinkRecord,
   ProjectDecisionRecord,
   ProjectTemplate,
+  ScopeBaseline,
 } from "@/types/brief";
 
 function resolveApiUrl(path: string): string {
@@ -635,6 +636,12 @@ export const api = {
       blueprint: ProjectBlueprint | null;
       needs_generation: boolean;
     }>(`/api/projects/${projectId}/blueprint`),
+
+  freezeProjectScope: (projectId: string) =>
+    request<{ project_id: string; baseline: ScopeBaseline }>(
+      `/api/projects/${projectId}/scope-baselines`,
+      { method: "POST", body: JSON.stringify({}) }
+    ),
 
   generateProjectBlueprint: (
     projectId: string,

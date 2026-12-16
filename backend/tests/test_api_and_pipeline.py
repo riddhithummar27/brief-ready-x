@@ -1359,6 +1359,12 @@ def test_client_collaboration_email_followup_approval_and_scope_alerts(client: T
     assert pub_app.status_code == 200
     assert set(approve_codes).issubset(set(pub_app.json()["approved_requirement_codes"]))
 
+    baseline_res = client.post(f"/api/projects/{pid}/scope-baselines", headers=headers, json={})
+    assert baseline_res.status_code == 200
+    baseline = baseline_res.json()["baseline"]
+    assert baseline["version"] == 1
+    assert set(approve_codes).issubset(set(baseline["requirement_codes"]))
+
     # 7. Generate AI conversational follow-up questions based on client's Razorpay response
     fup = client.post(
         f"/api/projects/{pid}/collaboration/followup-questions",
@@ -1367,6 +1373,13 @@ def test_client_collaboration_email_followup_approval_and_scope_alerts(client: T
     )
     assert fup.status_code == 200
     assert fup.json()["added_count"] >= 1
+    next_question = fup.json()["questions"][0]
+    post_baseline_reply = client.post(
+        f"/api/public/clarify/{token}/submit",
+        json={"answers": [{"question_id": next_question["id"], "client_answer": "We also need an Android application."}]},
+    )
+    assert post_baseline_reply.status_code == 200
+    assert any("Post-baseline" in alert["name"] for alert in post_baseline_reply.json()["scope_change_alerts"])
 
     # 8. Collaboration state & Change History reflect emails, answers, scope alerts, follow-ups & approvals
     col = client.get(f"/api/projects/{pid}/collaboration", headers=headers)

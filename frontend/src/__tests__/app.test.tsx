@@ -381,7 +381,7 @@ describe("BriefReady X Frontend Flows", () => {
       expect(api.updateRequirement).toHaveBeenCalledWith("r1", { status: "resolved" });
     });
 
-    fireEvent.click(screen.getByRole("button", { name: /^Copy$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Client Update/i }));
     expect(navigator.clipboard.writeText).toHaveBeenCalled();
   });
 

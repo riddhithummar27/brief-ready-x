@@ -884,6 +884,7 @@ class BriefRepository:
             "approved_requirement_codes": list(raw.get("approved_requirement_codes") or []),
             "approved_by_client_at": raw.get("approved_by_client_at"),
             "client_approval_note": str(raw.get("client_approval_note") or ""),
+            "scope_baselines": list(raw.get("scope_baselines") or []),
         }
         next_at = merged.get("next_followup_at")
         open_q = any(q.get("status") != "answered" for q in (qs or []))
@@ -1481,7 +1482,7 @@ class BriefRepository:
         proj = self.get_project_raw(project_id, actor)
         breakdown = dict(proj.get("completeness_breakdown") or {})
         collab = self._merge_collab_defaults(breakdown.get("collaboration") or {})
-        for k in ("client_email", "client_name", "reminder_hours", "auto_followup_enabled", "last_sent_at", "next_followup_at", "followup_count", "email_history", "approved_requirement_codes", "approved_by_client_at", "client_approval_note"):
+        for k in ("client_email", "client_name", "reminder_hours", "auto_followup_enabled", "last_sent_at", "next_followup_at", "followup_count", "email_history", "approved_requirement_codes", "approved_by_client_at", "client_approval_note", "scope_baselines"):
             if k in updates and updates[k] is not None:
                 collab[k] = updates[k]
         breakdown["collaboration"] = collab
@@ -1495,6 +1496,39 @@ class BriefRepository:
                     (json.dumps(breakdown), now, project_id),
                 )
         return collab
+
+    def freeze_approved_scope(self, project_id: str, actor: dict) -> Dict[str, Any]:
+        """Save an immutable, versioned snapshot of client-approved requirements."""
+        detail = self.get_project_detail(project_id, actor)
+        collaboration = detail.get("collaboration") or {}
+        requested_codes = {str(code).strip().upper() for code in collaboration.get("approved_requirement_codes") or []}
+        approved = [
+            item for item in detail.get("requirements", [])
+            if str(item.get("code") or "").strip().upper() in requested_codes
+        ]
+        if not approved:
+            raise HTTPException(status_code=409, detail="Get client approval for at least one requirement before freezing the scope.")
+        approved_codes = {str(item.get("code") or "").strip().upper() for item in approved}
+        prior = list(collaboration.get("scope_baselines") or [])
+        snapshot = {
+            "id": _new_uuid(),
+            "version": len(prior) + 1,
+            "frozen_at": _utc_now(),
+            "frozen_by": actor.get("user_name") or actor.get("user_email") or "Project owner",
+            "requirement_codes": sorted(approved_codes),
+            "requirements": [
+                {"code": item.get("code"), "title": item.get("title"), "description": item.get("description")}
+                for item in approved
+            ],
+        }
+        self.update_collaboration_state(project_id, actor, {"scope_baselines": [*prior, snapshot]})
+        self.add_activity(
+            project_id, actor, "scope_baseline_frozen",
+            f"Scope baseline v{snapshot['version']} frozen",
+            f"Captured {len(approved)} client-approved requirement(s): {', '.join(snapshot['requirement_codes'][:12])}",
+            "success",
+        )
+        return snapshot
 
     def save_project_blueprint(self, project_id: str, actor: dict, blueprint: Dict[str, Any]) -> Dict[str, Any]:
         proj = self.get_project_raw(project_id, actor)
@@ -1682,6 +1716,13 @@ class BriefRepository:
             )
 
         scope_alerts = detect_scope_changes_from_answers(orig_text, answered_pairs)
+        baselines = ((detail.get("collaboration") or {}).get("scope_baselines") or [])
+        if scope_alerts and baselines:
+            baseline = baselines[-1]
+            for alert in scope_alerts:
+                alert["name"] = f"Post-baseline: {alert['name']}"
+                alert["reason"] += f" This was identified after scope baseline v{baseline.get('version')} was frozen on {str(baseline.get('frozen_at') or '')[:10]}."
+                alert["scope_baseline_version"] = baseline.get("version")
         for alert in scope_alerts:
             self._insert_scope_alert_risk(project_id, actor, alert)
             self.add_activity(project_id, actor, "scope_change_detected", alert["name"], alert["reason"], "warning")

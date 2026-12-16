@@ -244,6 +244,16 @@ export interface CollaborationState {
   approved_requirement_codes: string[];
   approved_by_client_at?: string | null;
   client_approval_note?: string;
+  scope_baselines?: ScopeBaseline[];
+}
+
+export interface ScopeBaseline {
+  id: string;
+  version: number;
+  frozen_at: string;
+  frozen_by: string;
+  requirement_codes: string[];
+  requirements: Array<{ code: string; title: string; description: string }>;
 }
 
 export interface PublicRequirementReviewItem {

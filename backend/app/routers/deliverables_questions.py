@@ -202,6 +202,16 @@ async def get_project_decisions(
     return {"decisions": repo.list_project_decisions(project_id, actor)}
 
 
+@router.post("/projects/{project_id}/scope-baselines")
+async def freeze_project_scope(
+    project_id: str,
+    actor: dict = Depends(get_actor_context),
+    repo: BriefRepository = Depends(get_repository),
+):
+    baseline = repo.freeze_approved_scope(project_id, actor)
+    return {"project_id": project_id, "baseline": baseline}
+
+
 @router.patch("/projects/{project_id}/collaboration")
 async def update_project_collaboration(
     project_id: str,
