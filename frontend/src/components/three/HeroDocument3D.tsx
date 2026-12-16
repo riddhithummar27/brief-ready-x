@@ -481,7 +481,7 @@ function Hero3DCanvasInner() {
     });
 
     // Keep the document in a fixed 3D pose; scanning remains animated independently.
-    docGroup.rotation.set(0.1, -0.24, -0.035);
+    docGroup.rotation.set(0, 0, 0);
     faceMat.uniforms.uBeamUvY.value = 1;
 
     const handleResize = () => {
