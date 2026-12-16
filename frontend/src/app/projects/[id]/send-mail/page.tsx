@@ -24,6 +24,7 @@ export default function ProjectSendMailPage({ params }: { params: { id: string }
   const [clientEmail, setClientEmail] = useState("");
   const [customSubject, setCustomSubject] = useState("");
   const [customBodyText, setCustomBodyText] = useState("");
+  const [shareUrlDraft, setShareUrlDraft] = useState("");
   const [showCustomMail, setShowCustomMail] = useState(false);
   const [isComposing, setIsComposing] = useState(false);
   const [isSending, setIsSending] = useState(false);
@@ -59,6 +60,7 @@ export default function ProjectSendMailPage({ params }: { params: { id: string }
     (r) =>
       (r.classification === "missing" ||
         r.classification === "unclear" ||
+        r.classification === "assumption" ||
         r.classification === "contradictory") &&
       r.status !== "resolved"
   );
@@ -85,6 +87,7 @@ export default function ProjectSendMailPage({ params }: { params: { id: string }
       });
       setCustomSubject(draft.subject);
       setCustomBodyText(draft.body_text);
+      setShareUrlDraft(draft.share_url);
       setShowCustomMail(true);
       pushToast({
         title: "Email draft ready",
@@ -115,6 +118,7 @@ export default function ProjectSendMailPage({ params }: { params: { id: string }
         portal_base_url: portalBase,
         subject: customSubject.trim() || undefined,
         body_text: customBodyText.trim() || undefined,
+        share_url: shareUrlDraft || undefined,
       });
       setDeliveryResult({
         sent: res.sent,
@@ -125,9 +129,9 @@ export default function ProjectSendMailPage({ params }: { params: { id: string }
       });
       await queryClient.invalidateQueries({ queryKey: ["project", params.id] });
       pushToast({
-        title: res.sent ? "Mail Sent Directly" : "Mail Delivery Warning",
+        title: res.sent ? "Email Accepted by SMTP" : "Email Not Sent",
         description: res.sent
-          ? `Sent missing requirements & form link to ${trimmed}`
+          ? `SMTP accepted the message for ${trimmed}. Inbox delivery is not confirmed.`
           : res.message,
         variant: res.sent ? "success" : "warning",
       });

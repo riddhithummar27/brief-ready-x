@@ -658,7 +658,7 @@ def _finalize_blueprint_metrics(
     contradictions = [r for r in reqs if r["classification"] == "contradictory" and r.get("status") != "resolved"]
     critical_missing = [
         r for r in reqs
-        if r["classification"] in ("missing", "unclear")
+        if r["classification"] in ("missing", "unclear", "assumption")
         and r.get("status") != "resolved"
         and r.get("priority") == "critical"
     ]

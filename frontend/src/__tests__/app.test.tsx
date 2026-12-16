@@ -280,10 +280,11 @@ describe("BriefReady X Frontend Flows", () => {
     });
   });
 
-  it("renders landing page with Workspace and Analyze links", async () => {
+  it("renders landing page with Sign in, Log in, and Analyze links", async () => {
     renderWithQuery(<LandingPage />);
     expect(screen.getByText(/From client request to project brief/i)).toBeInTheDocument();
-    expect(screen.getAllByRole("link", { name: /Open Workspace/i })[0]).toHaveAttribute("href", "/dashboard");
+    expect(screen.getAllByRole("link", { name: /^Sign in$/i })[0]).toHaveAttribute("href", "/login");
+    expect(screen.getAllByRole("link", { name: /^Log in$/i })[0]).toHaveAttribute("href", "/login");
     expect(screen.getAllByRole("link", { name: /Analyze a Requirement/i })[0]).toHaveAttribute(
       "href",
       "/analyze"

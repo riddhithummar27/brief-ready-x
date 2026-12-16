@@ -71,6 +71,8 @@ export default function ProjectBlueprintPage({ params }: { params: { id: string 
   const [isGenerating, setIsGenerating] = useState(false);
   const [exportingFmt, setExportingFmt] = useState<string | null>(null);
   const [selectedArchNode, setSelectedArchNode] = useState<string | null>(null);
+  const [roadmapDraft, setRoadmapDraft] = useState<ProjectBlueprint | null>(null);
+  const [isSavingRoadmap, setIsSavingRoadmap] = useState(false);
 
   const projectQuery = useQuery({
     queryKey: ["project", params.id],
@@ -217,6 +219,24 @@ export default function ProjectBlueprintPage({ params }: { params: { id: string 
       });
     } finally {
       setIsGenerating(false);
+    }
+  };
+
+  const handleSaveRoadmap = async () => {
+    if (!roadmapDraft) return;
+    setIsSavingRoadmap(true);
+    try {
+      await api.updateProjectBlueprint(params.id, roadmapDraft);
+      setRoadmapDraft(null);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["project-blueprint", params.id] }),
+        queryClient.invalidateQueries({ queryKey: ["project", params.id] }),
+      ]);
+      pushToast({ title: "Roadmap saved", description: "Task edits and progress are now in the project history.", variant: "success" });
+    } catch (err) {
+      pushToast({ title: "Roadmap could not be saved", description: err instanceof Error ? err.message : "Save failed.", variant: "error" });
+    } finally {
+      setIsSavingRoadmap(false);
     }
   };
 
@@ -711,6 +731,20 @@ export default function ProjectBlueprintPage({ params }: { params: { id: string 
             {/* TAB 5: TASK BREAKDOWN & EFFORT / TIMELINE */}
             {tab === "roadmap" && (
               <div className="space-y-5">
+                <div className="flex justify-end gap-2">
+                  {roadmapDraft ? (
+                    <>
+                      <Button size="sm" variant="outline" onClick={() => setRoadmapDraft(null)} disabled={isSavingRoadmap}>Cancel edits</Button>
+                      <Button size="sm" onClick={handleSaveRoadmap} disabled={isSavingRoadmap}>
+                        {isSavingRoadmap ? "Saving roadmap…" : "Save roadmap"}
+                      </Button>
+                    </>
+                  ) : (
+                    <Button size="sm" variant="outline" onClick={() => setRoadmapDraft(JSON.parse(JSON.stringify(bp)))}>
+                      Edit tasks and progress
+                    </Button>
+                  )}
+                </div>
                 <Card className="p-5 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <h3 className="font-headline font-bold text-base text-ink flex items-center gap-2">
@@ -723,13 +757,19 @@ export default function ProjectBlueprintPage({ params }: { params: { id: string 
                     {bp.effort.client_deadline_note}
                   </p>
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
-                    {bp.effort.milestones.map((ms, i) => (
+                    {(roadmapDraft?.effort.milestones || bp.effort.milestones).map((ms, i) => (
                       <div key={i} className="rounded-xl border border-border p-3.5 space-y-1.5">
                         <div className="flex items-center justify-between">
                           <span className="font-mono text-[11px] font-bold text-[#315EF5]">
                             {ms.phase}
                           </span>
-                          <Badge variant="neutral">{ms.duration_weeks} wks</Badge>
+                          {roadmapDraft ? (
+                            <label className="flex items-center gap-1 text-[11px] text-ink-secondary">
+                              <input type="number" min="0.5" max="52" step="0.5" value={ms.duration_weeks}
+                                onChange={(e) => setRoadmapDraft((prev) => prev && ({ ...prev, effort: { ...prev.effort, milestones: prev.effort.milestones.map((item, ix) => ix === i ? { ...item, duration_weeks: Number(e.target.value) || 0.5 } : item) } }))}
+                                className="w-16 rounded border border-border bg-white px-1.5 py-1 text-xs text-ink" /> wks
+                            </label>
+                          ) : <Badge variant="neutral">{ms.duration_weeks} wks</Badge>}
                         </div>
                         <p className="font-semibold text-xs text-ink">{ms.title}</p>
                         <p className="text-[11px] text-ink-secondary">
@@ -756,23 +796,34 @@ export default function ProjectBlueprintPage({ params }: { params: { id: string 
                       </div>
 
                       <div className="space-y-2.5">
-                        {mod.tasks.map((task) => (
+                        {(roadmapDraft?.modules[midx]?.tasks || mod.tasks).map((task, taskIndex) => (
                           <div
                             key={task.id}
                             className="rounded-lg border border-border p-3.5 space-y-1.5 bg-surface-subtle/30"
                           >
                             <div className="flex flex-wrap items-center justify-between gap-2">
-                              <span className="font-semibold text-xs text-ink">
-                                <span className="font-mono text-[#315EF5] mr-1.5">{task.id}</span>
-                                {task.title}
-                              </span>
+                              {roadmapDraft ? (
+                                <div className="flex flex-1 flex-wrap items-center gap-2">
+                                  <span className="font-mono text-[#315EF5] text-xs">{task.id}</span>
+                                  <input aria-label={`Task title ${task.id}`} value={task.title}
+                                    onChange={(e) => setRoadmapDraft((prev) => prev && ({ ...prev, modules: prev.modules.map((item, ix) => ix === midx ? { ...item, tasks: item.tasks.map((t, ti) => ti === taskIndex ? { ...t, title: e.target.value } : t) } : item) }))}
+                                    className="min-w-[180px] flex-1 rounded border border-border bg-white px-2 py-1 text-xs font-semibold text-ink" />
+                                  <select aria-label={`Task progress ${task.id}`} value={task.status || "todo"}
+                                    onChange={(e) => setRoadmapDraft((prev) => prev && ({ ...prev, modules: prev.modules.map((item, ix) => ix === midx ? { ...item, tasks: item.tasks.map((t, ti) => ti === taskIndex ? { ...t, status: e.target.value as "todo" | "in_progress" | "complete" } : t) } : item) }))}
+                                    className="rounded border border-border bg-white px-2 py-1 text-xs text-ink">
+                                    <option value="todo">To do</option><option value="in_progress">In progress</option><option value="complete">Complete</option>
+                                  </select>
+                                </div>
+                              ) : <span className="font-semibold text-xs text-ink"><span className="font-mono text-[#315EF5] mr-1.5">{task.id}</span>{task.title}</span>}
                               <div className="flex items-center gap-1.5">
                                 {task.related_requirement_codes.map((c) => (
                                   <Badge key={c} variant="navy">
                                     {c}
                                   </Badge>
                                 ))}
-                                <Badge variant="neutral">{task.estimated_hours}h</Badge>
+                                {roadmapDraft ? <label className="flex items-center gap-1 text-xs text-ink-secondary"><input aria-label={`Effort hours ${task.id}`} type="number" min="1" max="500" value={task.estimated_hours}
+                                  onChange={(e) => setRoadmapDraft((prev) => prev && ({ ...prev, modules: prev.modules.map((item, ix) => ix === midx ? { ...item, tasks: item.tasks.map((t, ti) => ti === taskIndex ? { ...t, estimated_hours: Math.max(1, Number(e.target.value) || 1) } : t) } : item) }))}
+                                  className="w-16 rounded border border-border bg-white px-1.5 py-1 text-xs text-ink" />h</label> : <Badge variant="neutral">{task.estimated_hours}h</Badge>}
                               </div>
                             </div>
                             <p className="text-xs text-ink-secondary">{task.description}</p>

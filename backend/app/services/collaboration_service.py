@@ -341,10 +341,10 @@ def send_smtp_email(
 
     return {
         "sent": True,
-        "delivery_status": "sent",
+        "delivery_status": "accepted_by_smtp",
         "provider": f"smtp:{cfg['host']}:{cfg['port']}",
         "mailto_url": mailto_url,
-        "message": f"Clarification email successfully delivered to {to_email} via {cfg['host']}.",
+        "message": f"SMTP accepted the clarification email for {to_email} via {cfg['host']}. Final inbox delivery is not confirmed by SMTP.",
     }
 
 

@@ -364,6 +364,7 @@ export const api = {
       subject?: string;
       body_text?: string;
       body_html?: string;
+      share_url?: string;
       mode?: "initial" | "followup";
       reminder_hours?: number;
       auto_followup_enabled?: boolean;
@@ -645,6 +646,12 @@ export const api = {
         method: "POST",
         body: JSON.stringify(body || {}),
       }
+    ),
+
+  updateProjectBlueprint: (projectId: string, blueprint: ProjectBlueprint) =>
+    request<{ project_id: string; blueprint: ProjectBlueprint }>(
+      `/api/projects/${projectId}/blueprint`,
+      { method: "PUT", body: JSON.stringify({ blueprint }) }
     ),
 
   exportBlueprintReport: async (

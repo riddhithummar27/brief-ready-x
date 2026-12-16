@@ -54,7 +54,7 @@ class _Stage1ExtractedReq(BaseModel):
     def coerce_init_cls(cls, v: Any) -> Any:
         if isinstance(v, str):
             low = v.strip().lower().split("|")[0].strip()
-            if low in ("confirmed", "unclear", "missing", "contradictory"):
+            if low in ("confirmed", "unclear", "missing", "assumption", "contradictory"):
                 return low
         return "unclear"
 
@@ -83,7 +83,7 @@ class _Stage2ClassifiedReq(BaseModel):
     def coerce_cls(cls, v: Any) -> Any:
         if isinstance(v, str):
             low = v.strip().lower().split("|")[0].strip()
-            if low in ("confirmed", "unclear", "missing", "contradictory"):
+            if low in ("confirmed", "unclear", "missing", "assumption", "contradictory"):
                 return low
         return "unclear"
 
@@ -418,6 +418,8 @@ def audit_stage2_classifications(
             c_text = f"{combined} {item.conflict_pair_quote or ''}"
             if _INTL_RE.search(c_text) and _SINGLE_CURRENCY_RE.search(c_text) and not _FX_SPEC_RE.search(c_text):
                 item.classification = RequirementClassification.UNCLEAR
+                item.evidence_verified = any(ev.verified_in_source for ev in item.evidence)
+                item.status = RequirementStatus.OPEN if item.evidence_verified else RequirementStatus.NEEDS_REVIEW
                 item.reasoning = (
                     "Supporting international buyers while displaying prices solely in one currency creates checkout, "
                     "payment-rail limits, FX conversion, and cross-border tax clarity ambiguities—not a direct contradiction."
@@ -428,6 +430,8 @@ def audit_stage2_classifications(
                 )
             elif re.search(r"\b(timeline|budget|deadline|cost)\b.*\b(vs\.?|versus|scope|complex|features?|capabilities)\b", f"{item.title} {item.description}", re.I):
                 item.classification = RequirementClassification.UNCLEAR
+                item.evidence_verified = any(ev.verified_in_source for ev in item.evidence)
+                item.status = RequirementStatus.OPEN if item.evidence_verified else RequirementStatus.NEEDS_REVIEW
                 item.reasoning = (
                     "An aggressive timeline or constrained budget relative to requested scope is a ScopeShield delivery feasibility risk "
                     "and prioritization decision rather than two mutually exclusive behavioral rules."
@@ -1256,7 +1260,7 @@ def augment_scopeshield_and_dependencies(
     """Apply anti-hallucination, formatting, ScopeShield feasibility checks, dependencies, and question coverage."""
     full_context = f"{raw_request}\n{additional_context}".strip()
     low = full_context.lower()
-    all_reqs = bucket.confirmed + bucket.unclear + bucket.missing + bucket.contradictory
+    all_reqs = bucket.confirmed + bucket.unclear + bucket.missing + bucket.assumption + bucket.contradictory
 
     # 1. Clean formatting & prevent daily->concurrent hallucination on all LLM Stage 5 outputs
     missing_codes = {r.code or r.id for r in bucket.missing}
@@ -1359,41 +1363,26 @@ def augment_scopeshield_and_dependencies(
     # 2. ScopeShield: Timeline vs Scope & Third-Party Lead Time Risk
     if timeline_days is not None and timeline_days <= 30 and is_complex_scope:
         if "timeline" not in existing_risk_blob and f"{timeline_days} day" not in existing_risk_blob:
-            vendor_items = "payment gateway, video SDK, doctor license KYC, and WhatsApp/SMS DLT approvals" if is_healthcare else (
-                "payment gateway, logistics carrier, and messaging API approvals" if is_commerce else "payment gateway, identity, and third-party API approvals"
-            )
-            mitigation = (
-                "Negotiate a phased web MVP launch before Android/iOS native apps, AI diagnostics, or external lab integrations."
-                if is_healthcare
-                else ("Negotiate a phased MVP rollout or adopt a managed commerce stack before committing to a fixed launch date." if is_commerce else "Negotiate a phased MVP rollout before committing to a fixed launch date.")
-            )
             _add_risk(
-                f"Severe Timeline Feasibility Gap ({timeline_days}-Day Launch Target)",
+                f"Timeline Feasibility Screening ({timeline_days}-Day Target)",
                 "timeline",
-                RiskSeverity.CRITICAL if timeline_days <= 21 else RiskSeverity.HIGH,
-                f"Request targets full launch within {timeline_days} days across {len(all_reqs)} tracked items and {integration_signals} external integration areas, while key approvals ({vendor_items}) are undecided.",
-                "High probability of missed launch deadline, skipped QA/security hardening, and incomplete third-party store/KYC approvals.",
-                mitigation,
+                RiskSeverity.HIGH,
+                f"ScopeShield heuristic triggered: target is {timeline_days} days or less, with {len(all_reqs)} tracked requirement items and {integration_signals} integration categories. No staffing, confirmed effort, or vendor lead-time estimate was provided, so feasibility is not yet established.",
+                "The requested date may be at risk; the current information is insufficient to estimate delivery probability.",
+                "Confirm team availability and external-provider lead times, then agree a prioritized first release or revise the target date.",
                 source_supported=True,
             )
 
     # 3. ScopeShield: Budget vs Scope & Recurring OPEX Risk
     if min_budget is not None and min_budget[1] < 2_500 and is_complex_scope:
         if "budget" not in existing_risk_blob and min_budget[0].lower() not in existing_risk_blob:
-            scope_note = (
-                "web + Android/iOS apps, live video calls, healthcare compliance, multi-channel refunds, AI symptom triage, and high-availability hosting"
-                if is_healthcare
-                else "custom UI/UX design, checkout, admin suite, tracking, integrations, and high-availability infrastructure"
-            )
-            opex_note = "recurring video SDK, AI tokens, and SMS/WhatsApp fees" if is_healthcare else "recurring cloud hosting and third-party API fees"
-            alt_mitigation = "re-scope to a focused single-platform MVP and separate ongoing API OPEX" if not is_commerce else "re-scope Phase 1 to MVP, consider SaaS templates, and separate monthly API/cloud OPEX"
             _add_risk(
-                f"Budget-to-Scope Mismatch ({min_budget[0]} Total Budget)",
+                f"Budget Feasibility Screening ({min_budget[0]} Stated Budget)",
                 "budget_feasibility",
-                RiskSeverity.CRITICAL,
-                f"Stated total budget of {min_budget[0]} is severely constrained for {scope_note}.",
-                f"Project cannot sustainably fund custom engineering, QA/security testing, cloud hosting, and {opex_note} within budget.",
-                f"Increase engineering budget or {alt_mitigation} from build cost.",
+                RiskSeverity.HIGH,
+                f"ScopeShield screening heuristic triggered: stated budget is {min_budget[0]} (the current screen is below about USD 2,500 equivalent) and the analysis found {len(all_reqs)} tracked items, {integration_signals} integration categories, or a high-scale signal. Currency conversion is approximate. This is an early warning, not a quote or cost estimate; team location, staffing, delivery duration, and local rates are unknown.",
+                "The budget may not cover the requested scope and ongoing operating costs; available details are insufficient to determine adequacy.",
+                "Confirm whether this budget includes engineering, testing, hosting, and recurring vendor charges, then prioritize a first release with the client.",
                 source_supported=True,
             )
 
@@ -1719,11 +1708,11 @@ def compute_completeness_report(
     dependencies: Optional[List[DependencyItem]] = None,
 ) -> CompletenessReport:
     """Compute explainable, deterministic, anti-inflation completeness scores across 6 dimensions."""
-    all_reqs = bucket.confirmed + bucket.unclear + bucket.missing + bucket.contradictory
+    all_reqs = bucket.confirmed + bucket.unclear + bucket.missing + bucket.assumption + bucket.contradictory
     deps = dependencies or []
 
-    resolved_non_conf = [r for r in (bucket.unclear + bucket.missing + bucket.contradictory) if r.status == RequirementStatus.RESOLVED]
-    open_unclear = [r for r in bucket.unclear if r.status != RequirementStatus.RESOLVED]
+    resolved_non_conf = [r for r in (bucket.unclear + bucket.missing + bucket.assumption + bucket.contradictory) if r.status == RequirementStatus.RESOLVED]
+    open_unclear = [r for r in (bucket.unclear + bucket.assumption) if r.status != RequirementStatus.RESOLVED]
     open_missing = [r for r in bucket.missing if r.status != RequirementStatus.RESOLVED]
     open_conflicts = [r for r in bucket.contradictory if r.status != RequirementStatus.RESOLVED]
 
@@ -2155,7 +2144,7 @@ def build_brief_sections(
                 + "".join(
                     f"<li><strong>[{r.id}] {r.title} ({r.classification.value.upper()}):</strong> "
                     f"{_build_measurable_acceptance_criteria(r, ac_map.get((r.code or r.id).upper(), ''))}</li>"
-                    for r in (bucket.confirmed + bucket.unclear)
+                    for r in (bucket.confirmed + bucket.unclear + bucket.assumption)
                 )
                 + "</ul>"
                 if (bucket.confirmed or bucket.unclear)
@@ -2210,7 +2199,7 @@ def build_agent_council_report(
     timings: Dict[str, float],
 ) -> List[AgentCouncilMember]:
     """Assemble structured findings from the 6 specialized Multi-Agent Council perspectives."""
-    all_reqs = bucket.confirmed + bucket.unclear + bucket.missing + bucket.contradictory
+    all_reqs = bucket.confirmed + bucket.unclear + bucket.missing + bucket.assumption + bucket.contradictory
     non_missing = [r for r in all_reqs if r.classification != RequirementClassification.MISSING]
     verified_quotes = sum(1 for r in non_missing if r.evidence_verified)
     verify_pct = min(100, int(round((verified_quotes / len(non_missing)) * 100))) if non_missing else 100
@@ -2328,6 +2317,7 @@ def regenerate_brief_from_project_detail(detail: Dict[str, Any]) -> List[BriefSe
         confirmed=[r for r in reqs if r.classification == RequirementClassification.CONFIRMED],
         unclear=[r for r in reqs if r.classification == RequirementClassification.UNCLEAR],
         missing=[r for r in reqs if r.classification == RequirementClassification.MISSING],
+        assumption=[r for r in reqs if r.classification == RequirementClassification.ASSUMPTION],
         contradictory=[r for r in reqs if r.classification == RequirementClassification.CONTRADICTORY],
     )
     delivs = [
@@ -2491,8 +2481,9 @@ Return JSON with this exact shape:
         "   - Cross-border/international audience paired with single domestic currency (e.g., INR only) without FX/tax/international-payment clarity.\n"
         "   - AI/chatbot or social/messaging APIs requested without provider, token/cost budget, templates, or guardrails.\n"
         "   - Client uncertainty phrases ('not sure whether we need...', 'haven't decided...') or unquantified blanket asks ('SEO, analytics, security, complete testing').\n"
-        "3) missing: Conduct a thorough DOMAIN-APPROPRIATE MISSING-DECISION AUDIT across Business rules, Functional edge cases, Technical stack, Integrations, Infrastructure, Security/Compliance (e.g., HIPAA/DPDP, consent, RBAC, audit logs, PHI protection, doctor credential KYC, prescription safety & clinical oversight for healthcare; PCI-DSS/GST for commerce), Performance, Budget OPEX, and Timeline Phasing. NEVER introduce e-commerce concepts (Shopify, WooCommerce, product catalogs, inventory, COD) unless the client explicitly requested an e-commerce store. Do NOT put minor internal engineering tooling (ORM choice, linter, backup retention window, DR drill schedule) into `missing_decisions`.\n"
-        "4) contradictory (TRUE CONFLICTS ONLY): Reserve STRICTLY for pairs of statements that cannot both be true at the same time (mutually exclusive access, auth, or business rules). Provide BOTH verbatim quotes (`exact_quotes` + `conflict_pair_quote`), clear explanation, severity, and clarification question. NEVER misclassify ambiguities (like international customers + INR pricing) as contradictions.\n"
+        "3) assumption: If the client did not state an implementation choice but the analysis proposes one, emit it as `assumption` with empty exact_quotes, confidence no higher than 0.55, and a clear approval question. Never mark an assumption confirmed.\n"
+        "4) missing: Conduct a thorough DOMAIN-APPROPRIATE MISSING-DECISION AUDIT across Business rules, Functional edge cases, Technical stack, Integrations, Infrastructure, Security/Compliance (e.g., HIPAA/DPDP, consent, RBAC, audit logs, PHI protection, doctor credential KYC, prescription safety & clinical oversight for healthcare; PCI-DSS/GST for commerce), Performance, Budget OPEX, and Timeline Phasing. NEVER introduce e-commerce concepts (Shopify, WooCommerce, product catalogs, inventory, COD) unless the client explicitly requested an e-commerce store. Do NOT put minor internal engineering tooling (ORM choice, linter, backup retention window, DR drill schedule) into `missing_decisions`.\n"
+        "5) contradictory (TRUE CONFLICTS ONLY): Reserve STRICTLY for pairs of statements that cannot both be true at the same time (mutually exclusive access, auth, or business rules). Provide BOTH verbatim quotes (`exact_quotes` + `conflict_pair_quote`), clear explanation, severity, and clarification question. NEVER misclassify ambiguities (like international customers + INR pricing) as contradictions.\n"
         "NEVER convert daily users into concurrent users. Use clean ASCII hyphens."
     )
     stage2_prompt = f"""
@@ -2510,7 +2501,7 @@ Produce refined classifications, comprehensive 10-dimension missing decisions, a
       "title": "Short title",
       "description": "Clear description",
       "requirement_type": "functional | non_functional | integration | security | business_rule | ux",
-      "classification": "confirmed | unclear",
+      "classification": "confirmed | unclear | assumption",
       "exact_quotes": ["exact verbatim quote from original request"],
       "reasoning": "Why this is confirmed or why multiple interpretations / missing specs make it unclear",
       "priority": "critical | high | medium | low",
@@ -2572,6 +2563,7 @@ Produce refined classifications, comprehensive 10-dimension missing decisions, a
         confirmed=[r for r in validated_reqs if r.classification == RequirementClassification.CONFIRMED],
         unclear=[r for r in validated_reqs if r.classification == RequirementClassification.UNCLEAR],
         missing=[r for r in validated_reqs if r.classification == RequirementClassification.MISSING],
+        assumption=[r for r in validated_reqs if r.classification == RequirementClassification.ASSUMPTION],
         contradictory=[r for r in validated_reqs if r.classification == RequirementClassification.CONTRADICTORY],
     )
     timings["stage_3_evidence_validation"] = round(time.perf_counter() - t2, 3)
@@ -2603,7 +2595,7 @@ Produce refined classifications, comprehensive 10-dimension missing decisions, a
                 "prio": r.priority.value,
                 "desc": r.description[:160],
             }
-            for r in (bucket.confirmed + bucket.unclear + bucket.missing + bucket.contradictory)
+            for r in (bucket.confirmed + bucket.unclear + bucket.missing + bucket.assumption + bucket.contradictory)
         ],
         separators=(",", ":"),
     )

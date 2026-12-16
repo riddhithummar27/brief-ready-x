@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import html
+import re
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
@@ -260,9 +262,21 @@ async def send_project_clarification_email(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     detail = repo.get_project_detail(project_id, actor)
-    token = repo.create_client_share_link(project_id, actor)["share_token"]
     base = (body.portal_base_url or "http://localhost:3000").rstrip("/")
-    share_url = f"{base}/clarify/{token}"
+    smtp_override_dict = body.smtp_override.model_dump() if body.smtp_override else None
+    smtp_ready = bool(resolve_smtp_config(smtp_override_dict)["configured"])
+    if body.share_url:
+        parsed_share = urlsplit(body.share_url.strip())
+        if parsed_share.scheme not in {"http", "https"} or not re.fullmatch(r"/clarify/[A-Za-z0-9_-]+/?", parsed_share.path):
+            raise HTTPException(status_code=400, detail="The preview share link is invalid. Compose the email again.")
+        share_url = body.share_url.strip()
+    else:
+        token = repo.create_client_share_link(
+            project_id,
+            actor,
+            revoke_existing=smtp_ready,
+        )["share_token"]
+        share_url = f"{base}/clarify/{token}"
 
     draft = await compose_personalized_clarification_email(
         detail=detail,
@@ -296,6 +310,18 @@ async def send_project_clarification_email(
             smtp_override=body.smtp_override.model_dump() if body.smtp_override else None,
         )
     except Exception as exc:
+        repo.record_email_outreach(
+            project_id=project_id,
+            actor=actor,
+            client_email=clean_email,
+            client_name=body.client_name,
+            mode=body.mode,
+            subject=final_subject,
+            delivery_result={"sent": False, "delivery_status": "failed", "provider": "smtp"},
+            reminder_hours=body.reminder_hours,
+            auto_followup_enabled=False,
+            unanswered_count=draft["unanswered_count"],
+        )
         raise HTTPException(status_code=502, detail=f"SMTP email delivery failed: {exc}") from exc
 
     collab = repo.record_email_outreach(

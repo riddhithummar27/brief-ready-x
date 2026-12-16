@@ -43,7 +43,7 @@ import type {
   RequirementRecord,
 } from "@/types/brief";
 
-type WorkspaceTab = "overview" | "confirmed" | "unclear" | "missing" | "contradictory" | "council";
+type WorkspaceTab = "overview" | "confirmed" | "unclear" | "missing" | "assumption" | "contradictory" | "council";
 
 interface HighlightSpan {
   start: number;
@@ -182,6 +182,7 @@ export function AnalysisWorkspace({
       confirmed: requirements.filter((r) => r.classification === "confirmed").length,
       unclear: requirements.filter((r) => r.classification === "unclear").length,
       missing: requirements.filter((r) => r.classification === "missing").length,
+      assumption: requirements.filter((r) => r.classification === "assumption").length,
       contradictory: requirements.filter((r) => r.classification === "contradictory").length,
     }),
     [requirements]
@@ -444,6 +445,7 @@ export function AnalysisWorkspace({
                   { id: "confirmed", label: `Confirmed (${counts.confirmed})` },
                   { id: "unclear", label: `Unclear (${counts.unclear})` },
                   { id: "missing", label: `Missing (${counts.missing})` },
+                  { id: "assumption", label: `Assumptions (${counts.assumption})` },
                   { id: "contradictory", label: `Contradictions (${counts.contradictory})` },
                   { id: "council", label: `Agent Council (${data.agent_council?.length || 6})` },
                 ] as const
@@ -533,6 +535,7 @@ export function AnalysisWorkspace({
                       <option value="confirmed">Confirmed</option>
                       <option value="unclear">Unclear</option>
                       <option value="missing">Missing</option>
+                      <option value="assumption">Assumption</option>
                       <option value="contradictory">Contradictory</option>
                     </select>
                     <select
@@ -709,6 +712,7 @@ export function AnalysisWorkspace({
                                   <option value="confirmed">Confirmed</option>
                                   <option value="unclear">Unclear</option>
                                   <option value="missing">Missing</option>
+                                      <option value="assumption">Assumption</option>
                                   <option value="contradictory">Contradictory</option>
                                 </select>
                                 <select

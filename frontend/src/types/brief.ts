@@ -1,4 +1,4 @@
-export type RequirementClassification = "confirmed" | "unclear" | "missing" | "contradictory";
+export type RequirementClassification = "confirmed" | "unclear" | "missing" | "assumption" | "contradictory";
 export type PriorityLevel = "critical" | "high" | "medium" | "low";
 export type RequirementStatus = "open" | "resolved" | "needs_review" | "archived";
 export type DeliverableCategory =
@@ -340,6 +340,7 @@ export interface RoadmapTask {
   estimated_hours: number;
   priority: PriorityLevel;
   acceptance_criteria: string;
+  status?: "todo" | "in_progress" | "complete";
 }
 
 export interface DevelopmentModule {

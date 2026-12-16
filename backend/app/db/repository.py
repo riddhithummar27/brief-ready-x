@@ -19,8 +19,10 @@ from fastapi import HTTPException, status
 from app.core.config import get_settings
 from app.core.security import (
     create_access_token,
+    create_clarification_share_token,
     hash_password,
     hash_verification_code,
+    verify_clarification_share_token,
     verify_password,
 )
 from app.schemas.analysis import (
@@ -405,6 +407,7 @@ class BriefRepository:
             analysis.requirements.confirmed
             + analysis.requirements.unclear
             + analysis.requirements.missing
+            + analysis.requirements.assumption
             + analysis.requirements.contradictory
         )
 
@@ -1496,6 +1499,7 @@ class BriefRepository:
     def save_project_blueprint(self, project_id: str, actor: dict, blueprint: Dict[str, Any]) -> Dict[str, Any]:
         proj = self.get_project_raw(project_id, actor)
         breakdown = dict(proj.get("completeness_breakdown") or {})
+        had_blueprint = isinstance(breakdown.get("blueprint"), dict)
         breakdown["blueprint"] = blueprint
         now = _utc_now()
         if self.use_supabase:
@@ -1509,8 +1513,8 @@ class BriefRepository:
         self.add_activity(
             project_id=project_id,
             actor=actor,
-            event_type="blueprint_generated",
-            title="Generated Technical Blueprint & Roadmap",
+            event_type="blueprint_updated" if had_blueprint else "blueprint_generated",
+            title="Updated Technical Blueprint & Roadmap" if had_blueprint else "Generated Technical Blueprint & Roadmap",
             detail=(
                 f"{len(blueprint.get('tech_stack') or [])} stack layers, "
                 f"{len(blueprint.get('database_tables') or [])} DB tables, "
@@ -1631,15 +1635,6 @@ class BriefRepository:
         detail = self.get_project_detail(project_id, actor)
         reqs = detail["requirements"]
         orig_text = (detail.get("original_request") or {}).get("raw_text") or ""
-        for question, answer in answered_pairs:
-            self._record_project_decision(
-                project_id,
-                "question_answered",
-                question["question_text"],
-                answer,
-                client_name.strip(),
-                client_email.strip(),
-            )
 
         updated_requirements_count = 0
 
@@ -1728,14 +1723,26 @@ class BriefRepository:
         self._recompute_project_completeness(pid, actor)
 
     @staticmethod
+    def _is_missing_table_error(exc: Exception) -> bool:
+        code = getattr(exc, "code", None)
+        msg = str(exc)
+        return code == "PGRST205" or "PGRST205" in msg or "Could not find the table" in msg
+
+    @staticmethod
     def _share_token_hash(token: str) -> str:
         return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
-    def create_client_share_link(self, project_id: str, actor: dict, expires_in_days: int = 30) -> Dict[str, Any]:
-        """Rotate a project's public clarification link and return the new token once."""
+    def create_client_share_link(
+        self,
+        project_id: str,
+        actor: dict,
+        expires_in_days: int = 30,
+        revoke_existing: bool = True,
+    ) -> Dict[str, Any]:
+        """Create (and optionally rotate) a project's public clarification link and return the new token once."""
         if expires_in_days < 1 or expires_in_days > 365:
             raise HTTPException(status_code=400, detail="Link expiry must be between 1 and 365 days.")
-        self.get_project_raw(project_id, actor)
+        proj = self.get_project_raw(project_id, actor)
         now = datetime.now(timezone.utc)
         now_text = now.isoformat()
         expires_at = (now + timedelta(days=expires_in_days)).isoformat()
@@ -1751,16 +1758,44 @@ class BriefRepository:
             "created_at": now_text,
         }
         if self.use_supabase:
-            self._supabase.table("client_share_links").update({"revoked_at": now_text}).eq(
-                "project_id", project_id
-            ).is_("revoked_at", "null").execute()
-            self._supabase.table("client_share_links").insert(row).execute()
+            try:
+                if revoke_existing:
+                    self._supabase.table("client_share_links").update({"revoked_at": now_text}).eq(
+                        "project_id", project_id
+                    ).is_("revoked_at", "null").execute()
+                self._supabase.table("client_share_links").insert(row).execute()
+            except Exception as exc:
+                if not self._is_missing_table_error(exc):
+                    raise
+                # Fallback when migration 003 has not been applied on remote Supabase yet:
+                # embed a signed clarification token inside completeness_breakdown.share_links.
+                token = create_clarification_share_token(project_id)
+                row["token_hash"] = self._share_token_hash(token)
+                breakdown = dict(proj.get("completeness_breakdown") or {})
+                links = list(breakdown.get("share_links") or [])
+                if revoke_existing:
+                    for lk in links:
+                        if not lk.get("revoked_at"):
+                            lk["revoked_at"] = now_text
+                links.insert(0, {
+                    "id": row["id"],
+                    "project_id": project_id,
+                    "token_hash": row["token_hash"],
+                    "expires_at": expires_at,
+                    "revoked_at": None,
+                    "created_at": now_text,
+                })
+                breakdown["share_links"] = links[:20]
+                self._supabase.table("projects").update(
+                    {"completeness_breakdown": breakdown, "updated_at": now_text}
+                ).eq("id", project_id).execute()
         else:
             with self._conn() as conn:
-                conn.execute(
-                    "UPDATE client_share_links SET revoked_at = ? WHERE project_id = ? AND revoked_at IS NULL",
-                    (now_text, project_id),
-                )
+                if revoke_existing:
+                    conn.execute(
+                        "UPDATE client_share_links SET revoked_at = ? WHERE project_id = ? AND revoked_at IS NULL",
+                        (now_text, project_id),
+                    )
                 conn.execute(
                     """INSERT INTO client_share_links
                        (id, project_id, token_hash, expires_at, revoked_at, created_by_user_id, owner_session_id, created_at)
@@ -1771,11 +1806,25 @@ class BriefRepository:
         return {"id": row["id"], "share_token": token, "expires_at": expires_at, "created_at": now_text}
 
     def list_client_share_links(self, project_id: str, actor: dict) -> List[Dict[str, Any]]:
-        self.get_project_raw(project_id, actor)
+        proj = self.get_project_raw(project_id, actor)
         if self.use_supabase:
-            rows = self._supabase.table("client_share_links").select(
-                "id,project_id,expires_at,revoked_at,created_at"
-            ).eq("project_id", project_id).order("created_at", desc=True).limit(20).execute().data or []
+            try:
+                rows = self._supabase.table("client_share_links").select(
+                    "id,project_id,expires_at,revoked_at,created_at"
+                ).eq("project_id", project_id).order("created_at", desc=True).limit(20).execute().data or []
+            except Exception as exc:
+                if not self._is_missing_table_error(exc):
+                    raise
+                rows = [
+                    {
+                        "id": lk["id"],
+                        "project_id": project_id,
+                        "expires_at": lk["expires_at"],
+                        "revoked_at": lk.get("revoked_at"),
+                        "created_at": lk["created_at"],
+                    }
+                    for lk in ((proj.get("completeness_breakdown") or {}).get("share_links") or [])[:20]
+                ]
         else:
             with self._conn() as conn:
                 rows = [dict(r) for r in conn.execute(
@@ -1789,14 +1838,32 @@ class BriefRepository:
         return rows
 
     def revoke_client_share_link(self, project_id: str, link_id: str, actor: dict) -> Dict[str, Any]:
-        self.get_project_raw(project_id, actor)
+        proj = self.get_project_raw(project_id, actor)
         now = _utc_now()
         if self.use_supabase:
-            result = self._supabase.table("client_share_links").update({"revoked_at": now}).eq(
-                "id", link_id
-            ).eq("project_id", project_id).is_("revoked_at", "null").execute()
-            if not result.data:
-                raise HTTPException(status_code=404, detail="Active client link not found.")
+            try:
+                result = self._supabase.table("client_share_links").update({"revoked_at": now}).eq(
+                    "id", link_id
+                ).eq("project_id", project_id).is_("revoked_at", "null").execute()
+                if not result.data:
+                    raise HTTPException(status_code=404, detail="Active client link not found.")
+            except Exception as exc:
+                if not self._is_missing_table_error(exc):
+                    raise
+                breakdown = dict(proj.get("completeness_breakdown") or {})
+                links = list(breakdown.get("share_links") or [])
+                matched = False
+                for lk in links:
+                    if lk.get("id") == link_id and not lk.get("revoked_at"):
+                        lk["revoked_at"] = now
+                        matched = True
+                        break
+                if not matched:
+                    raise HTTPException(status_code=404, detail="Active client link not found.")
+                breakdown["share_links"] = links
+                self._supabase.table("projects").update(
+                    {"completeness_breakdown": breakdown, "updated_at": now}
+                ).eq("id", project_id).execute()
         else:
             with self._conn() as conn:
                 cursor = conn.execute(
@@ -1811,10 +1878,23 @@ class BriefRepository:
     def resolve_client_share_link(self, token: str) -> Dict[str, Any]:
         token_hash = self._share_token_hash(token)
         if self.use_supabase:
-            rows = self._supabase.table("client_share_links").select(
-                "id,project_id,expires_at,revoked_at"
-            ).eq("token_hash", token_hash).limit(1).execute().data or []
-            row = rows[0] if rows else None
+            try:
+                rows = self._supabase.table("client_share_links").select(
+                    "id,project_id,expires_at,revoked_at"
+                ).eq("token_hash", token_hash).limit(1).execute().data or []
+                row = rows[0] if rows else None
+            except Exception as exc:
+                if not self._is_missing_table_error(exc):
+                    raise
+                pid = verify_clarification_share_token(token)
+                res = self._supabase.table("projects").select("id,completeness_breakdown").eq("id", pid).limit(1).execute()
+                if not res.data:
+                    raise HTTPException(status_code=404, detail="This client link is invalid, expired, or revoked.")
+                links = ((res.data[0].get("completeness_breakdown") or {}).get("share_links") or [])
+                row = next((lk for lk in links if lk.get("token_hash") == token_hash), None)
+                if row is None:
+                    # Also accept valid HMAC tokens issued directly by /analyze or older links
+                    return {"id": pid, "project_id": pid, "expires_at": (datetime.now(timezone.utc) + timedelta(days=30)).isoformat(), "revoked_at": None}
         else:
             with self._conn() as conn:
                 found = conn.execute(
@@ -1843,7 +1923,20 @@ class BriefRepository:
             "actor_name": actor_name[:120], "actor_email": actor_email[:200], "created_at": _utc_now(),
         }
         if self.use_supabase:
-            self._supabase.table("project_decisions").insert(row).execute()
+            try:
+                self._supabase.table("project_decisions").insert(row).execute()
+            except Exception as exc:
+                if not self._is_missing_table_error(exc):
+                    raise
+                res = self._supabase.table("projects").select("completeness_breakdown").eq("id", project_id).limit(1).execute()
+                if res.data:
+                    breakdown = dict(res.data[0].get("completeness_breakdown") or {})
+                    decs = list(breakdown.get("decision_history") or [])
+                    decs.insert(0, row)
+                    breakdown["decision_history"] = decs[:200]
+                    self._supabase.table("projects").update(
+                        {"completeness_breakdown": breakdown, "updated_at": _utc_now()}
+                    ).eq("id", project_id).execute()
         else:
             with self._conn() as conn:
                 conn.execute(
@@ -1854,11 +1947,16 @@ class BriefRepository:
                 )
 
     def list_project_decisions(self, project_id: str, actor: dict) -> List[Dict[str, Any]]:
-        self.get_project_raw(project_id, actor)
+        proj = self.get_project_raw(project_id, actor)
         if self.use_supabase:
-            return self._supabase.table("project_decisions").select("*").eq(
-                "project_id", project_id
-            ).order("created_at", desc=True).limit(200).execute().data or []
+            try:
+                return self._supabase.table("project_decisions").select("*").eq(
+                    "project_id", project_id
+                ).order("created_at", desc=True).limit(200).execute().data or []
+            except Exception as exc:
+                if not self._is_missing_table_error(exc):
+                    raise
+                return list((proj.get("completeness_breakdown") or {}).get("decision_history") or [])[:200]
         with self._conn() as conn:
             return [dict(r) for r in conn.execute(
                 "SELECT * FROM project_decisions WHERE project_id = ? ORDER BY created_at DESC LIMIT 200",

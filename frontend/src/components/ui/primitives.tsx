@@ -104,6 +104,7 @@ export function ClassificationBadge({ classification }: { classification: Requir
     confirmed: { label: "CONFIRMED", variant: "mint" },
     unclear: { label: "UNCLEAR", variant: "amber" },
     missing: { label: "MISSING", variant: "violet" },
+    assumption: { label: "ASSUMPTION", variant: "violet" },
     contradictory: { label: "CONTRADICTORY", variant: "coral" },
   };
   const item = map[classification] || map.unclear;
