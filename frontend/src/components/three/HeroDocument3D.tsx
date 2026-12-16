@@ -468,23 +468,21 @@ function Hero3DCanvasInner() {
       const mat = new THREE.MeshBasicMaterial({
         map: tex,
         transparent: true,
-        opacity: 1,
+        opacity: 0,
         depthTest: false,
       });
       const mesh = new THREE.Mesh(geo, mat);
       const baseY = (0.5 - spec.canvasY / CANVAS_H) * faceH + 0.15;
-      mesh.position.set(spec.x, baseY, 0.3 + idx * 0.025);
-      mesh.scale.set(1, 1, 1);
+      mesh.position.set(spec.x, baseY, 0.08);
+      mesh.scale.set(0.72, 0.72, 1);
       mesh.renderOrder = 10;
       docGroup.add(mesh);
-      return { mat, geo, tex };
+      return { mesh, mat, geo, tex, baseY, uvY: spec.uvY, pop: 0 };
     });
 
-    // Keep the entire 3D illustration front-facing and motionless.
-    docGroup.rotation.set(0, 0, 0);
-    faceMat.uniforms.uBeamUvY.value = -1;
-    beamMat.opacity = 0;
-    glowMat.opacity = 0;
+    // Keep the document in a fixed 3D pose; scanning remains animated independently.
+    docGroup.rotation.set(0.1, -0.24, -0.035);
+    faceMat.uniforms.uBeamUvY.value = 1;
 
     const handleResize = () => {
       const w = canvas.clientWidth;
@@ -500,9 +498,54 @@ function Hero3DCanvasInner() {
 
     window.addEventListener("resize", handleResize);
 
-    renderer.render(scene, camera);
+    let rafId = 0;
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const clock = new THREE.Clock();
+    const cycleDuration = 6.4;
+    const animate = () => {
+      if (!reducedMotion) rafId = requestAnimationFrame(animate);
+      const time = reducedMotion ? 0 : clock.getElapsedTime();
+      const phase = reducedMotion ? 4 : (time + 3.2) % cycleDuration;
+      let beamUvY: number;
+      let beamOpacity: number;
+      let resetStage = false;
+
+      if (phase < 2.8) {
+        beamUvY = 0.96 - (phase / 2.8) * 0.92;
+        beamOpacity = 0.92;
+      } else if (phase < 5.7) {
+        beamUvY = 0.04;
+        beamOpacity = 0.18;
+      } else {
+        beamUvY = 0.97;
+        beamOpacity = 0;
+        resetStage = true;
+      }
+
+      faceMat.uniforms.uBeamUvY.value = beamUvY;
+      beamMat.opacity = beamOpacity;
+      glowMat.opacity = beamOpacity * 0.22;
+      const beamWorldY = (beamUvY - 0.5) * faceH;
+      scanBeam.position.y = beamWorldY;
+      scanGlow.position.y = beamWorldY;
+
+      popups.forEach((item, idx) => {
+        const shouldShow = !resetStage && beamUvY <= item.uvY + 0.02;
+        const target = shouldShow ? 1 : 0;
+        item.pop = reducedMotion ? target : THREE.MathUtils.lerp(item.pop, target, shouldShow ? 0.12 : 0.18);
+        item.mat.opacity = item.pop;
+        const scale = 0.72 + item.pop * 0.28;
+        item.mesh.scale.set(scale, scale, 1);
+        item.mesh.position.z = 0.075 + item.pop * (0.24 + idx * 0.03);
+        item.mesh.position.y = item.baseY;
+      });
+
+      renderer.render(scene, camera);
+    };
+    animate();
 
     return () => {
+      cancelAnimationFrame(rafId);
       window.removeEventListener("resize", handleResize);
       docGeo.dispose();
       docMat.dispose();
