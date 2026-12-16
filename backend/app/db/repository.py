@@ -281,7 +281,11 @@ class BriefRepository:
                 CREATE TABLE IF NOT EXISTS users (
                     id TEXT PRIMARY KEY,
                     full_name TEXT DEFAULT '',
+                    username TEXT DEFAULT '',
                     email TEXT UNIQUE NOT NULL,
+                    pending_email TEXT DEFAULT '',
+                    email_change_code_hash TEXT DEFAULT '',
+                    email_change_expires_at TEXT DEFAULT '',
                     password_hash TEXT NOT NULL,
                     email_verified INTEGER DEFAULT 0,
                     verification_code_hash TEXT DEFAULT '',
@@ -293,6 +297,16 @@ class BriefRepository:
                 );
                 """
             )
+            user_columns = {row[1] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
+            for column, definition in (
+                ("username", "TEXT DEFAULT ''"),
+                ("pending_email", "TEXT DEFAULT ''"),
+                ("email_change_code_hash", "TEXT DEFAULT ''"),
+                ("email_change_expires_at", "TEXT DEFAULT ''"),
+            ):
+                if column not in user_columns:
+                    conn.execute(f"ALTER TABLE users ADD COLUMN {column} {definition}")
+            conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_nocase ON users(username COLLATE NOCASE) WHERE username <> ''")
 
     def _assert_access(self, project: Dict[str, Any], actor: dict) -> None:
         if actor.get("user_id") and project.get("user_id") == actor.get("user_id"):
@@ -2517,8 +2531,10 @@ class BriefRepository:
         return {
             "id": str(row["id"]),
             "full_name": row.get("full_name") or "",
+            "username": row.get("username") or "",
             "email": row["email"],
             "email_verified": bool(row.get("email_verified")),
+            "pending_email": row.get("pending_email") or "",
             "created_at": str(row.get("created_at") or ""),
         }
 
@@ -2529,6 +2545,88 @@ class BriefRepository:
         with self._conn() as conn:
             row = conn.execute("SELECT * FROM users WHERE email = ?", (norm_email,)).fetchone()
             return dict(row) if row else None
+
+    def _get_user_by_id_raw(self, user_id: str) -> Optional[Dict[str, Any]]:
+        if self.use_supabase:
+            res = self._supabase.table("users").select("*").eq("id", user_id).limit(1).execute()
+            return res.data[0] if res.data else None
+        with self._conn() as conn:
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+            return dict(row) if row else None
+
+    def update_user_profile(self, user_id: str, full_name: str, username: str, current_password: str) -> Dict[str, Any]:
+        user = self._get_user_by_id_raw(user_id)
+        if not user or not verify_password(current_password, user.get("password_hash") or ""):
+            raise HTTPException(status_code=401, detail="Current password is incorrect.")
+        clean_name = full_name.strip()
+        clean_username = username.strip().lower()
+        if self.use_supabase:
+            matches = self._supabase.table("users").select("id").ilike("username", clean_username).neq("id", user_id).limit(1).execute()
+            duplicate = bool(matches.data)
+        else:
+            with self._conn() as conn:
+                duplicate = bool(conn.execute(
+                    "SELECT 1 FROM users WHERE username = ? COLLATE NOCASE AND id <> ? LIMIT 1",
+                    (clean_username, user_id),
+                ).fetchone())
+        if duplicate:
+            raise HTTPException(status_code=409, detail="That username is already taken.")
+        updated = self._update_user_by_id(user_id, {"full_name": clean_name, "username": clean_username})
+        return {"user": self._public_user_dict(updated), "access_token": create_access_token(user_id, updated["email"], clean_name)}
+
+    def start_user_email_change(self, user_id: str, new_email: str, current_password: str) -> Dict[str, Any]:
+        user = self._get_user_by_id_raw(user_id)
+        if not user or not verify_password(current_password, user.get("password_hash") or ""):
+            raise HTTPException(status_code=401, detail="Current password is incorrect.")
+        norm_email = new_email.strip().lower()
+        if norm_email == str(user.get("email") or "").lower():
+            raise HTTPException(status_code=400, detail="That is already the email on your account.")
+        existing = self._get_user_by_email(norm_email)
+        if existing and str(existing.get("id")) != user_id:
+            raise HTTPException(status_code=409, detail="An account already uses that email address.")
+        code = f"{secrets.randbelow(900000) + 100000}"
+        expires = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()
+        updated = self._update_user_by_id(user_id, {
+            "pending_email": norm_email,
+            "email_change_code_hash": hash_verification_code("email_change", norm_email, code),
+            "email_change_expires_at": expires,
+        })
+        return {"user": self._public_user_dict(updated), "verification_code": code, "expires_in_minutes": 15}
+
+    def confirm_user_email_change(self, user_id: str, code: str) -> Dict[str, Any]:
+        user = self._get_user_by_id_raw(user_id)
+        if not user:
+            raise HTTPException(status_code=404, detail="Account not found.")
+        pending = str(user.get("pending_email") or "")
+        if not pending:
+            raise HTTPException(status_code=400, detail="Request an email change before entering a verification code.")
+        try:
+            expires = datetime.fromisoformat(str(user.get("email_change_expires_at") or "").replace("Z", "+00:00"))
+        except ValueError:
+            expires = datetime.min.replace(tzinfo=timezone.utc)
+        if datetime.now(timezone.utc) > expires:
+            raise HTTPException(status_code=400, detail="Verification code expired. Request the email change again.")
+        clean_code = "".join(ch for ch in code if ch.isdigit())
+        expected = hash_verification_code("email_change", pending, clean_code)
+        if len(clean_code) != 6 or not secrets.compare_digest(str(user.get("email_change_code_hash") or ""), expected):
+            raise HTTPException(status_code=400, detail="Invalid verification code.")
+        collision = self._get_user_by_email(pending)
+        if collision and str(collision.get("id")) != user_id:
+            raise HTTPException(status_code=409, detail="An account already uses that email address.")
+        updated = self._update_user_by_id(user_id, {
+            "email": pending,
+            "pending_email": "",
+            "email_change_code_hash": "",
+            "email_change_expires_at": None if self.use_supabase else "",
+            "email_verified": True if self.use_supabase else 1,
+        })
+        return {"user": self._public_user_dict(updated), "access_token": create_access_token(user_id, pending, updated.get("full_name") or "")}
+
+    def change_user_password(self, user_id: str, current_password: str, new_password: str) -> None:
+        user = self._get_user_by_id_raw(user_id)
+        if not user or not verify_password(current_password, user.get("password_hash") or ""):
+            raise HTTPException(status_code=401, detail="Current password is incorrect.")
+        self._update_user_by_id(user_id, {"password_hash": hash_password(new_password)})
 
     def _update_user_by_id(self, user_id: str, fields: Dict[str, Any]) -> Dict[str, Any]:
         fields["updated_at"] = _utc_now()

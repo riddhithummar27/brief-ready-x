@@ -7,8 +7,10 @@ const AUTH_USER_KEY = "briefready_x_auth_user";
 export interface AuthUser {
   id: string;
   full_name: string;
+  username?: string;
   email: string;
   email_verified: boolean;
+  pending_email?: string;
   created_at?: string;
 }
 

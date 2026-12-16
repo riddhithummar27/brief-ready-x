@@ -582,6 +582,33 @@ export const api = {
 
   getCurrentUser: () => request<{ user: AuthUser }>("/api/auth/me"),
 
+  updateAccountProfile: (body: { full_name: string; username: string; current_password: string }) =>
+    request<{ user: AuthUser; access_token: string; message: string }>("/api/auth/profile", {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+
+  startAccountEmailChange: (body: { new_email: string; current_password: string }) =>
+    request<{
+      user: AuthUser;
+      delivery_mode: "email" | "in_app";
+      expires_in_minutes: number;
+      verification_code?: string | null;
+      message: string;
+    }>("/api/auth/change-email", { method: "POST", body: JSON.stringify(body) }),
+
+  confirmAccountEmailChange: (code: string) =>
+    request<{ user: AuthUser; access_token: string; message: string }>("/api/auth/confirm-email-change", {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    }),
+
+  changeAccountPassword: (body: { current_password: string; new_password: string }) =>
+    request<{ changed: boolean; message: string }>("/api/auth/change-password", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
   listNotifications: () => request<{ notifications: NotificationRecord[] }>("/api/notifications"),
 
   exportBrief: async (
