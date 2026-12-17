@@ -80,7 +80,7 @@ def _get_client() -> genai.Client:
         raise GeminiUnavailableError(
             "No AI provider key is configured. Set GROQ_API_KEY or GEMINI_API_KEY (Groq / Google Gemini) in the backend environment to run live AI analysis."
         )
-    return genai.Client(api_key=settings.gemini_api_key, http_options={"timeout": 25000})
+    return genai.Client(api_key=settings.gemini_api_key, http_options={"timeout": 18000})
 
 
 def _candidate_models(primary: str, fallbacks: Iterable[str]) -> List[str]:
@@ -93,14 +93,38 @@ def _candidate_models(primary: str, fallbacks: Iterable[str]) -> List[str]:
 
 
 def _is_model_fallback_error(exc: Exception) -> bool:
-    msg = str(exc).upper()
+    msg = f"{type(exc).__name__} {exc}".upper()
     return any(
         code in msg
-        for code in ("503", "UNAVAILABLE", "404", "NOT_FOUND", "429", "413", "RESOURCE_EXHAUSTED", "502", "500", "504", "DEADLINE_EXCEEDED", "10054")
+        for code in (
+            "503",
+            "UNAVAILABLE",
+            "404",
+            "NOT_FOUND",
+            "429",
+            "413",
+            "RESOURCE_EXHAUSTED",
+            "502",
+            "500",
+            "504",
+            "DEADLINE_EXCEEDED",
+            "10054",
+            "TIMEOUT",
+            "DISCONNECTED",
+            "PROTOCOLERROR",
+            "CONNECTERROR",
+        )
     )
 
 
 def _parse_retry_after_seconds(msg: str, default_sec: float = 12.0) -> float:
+    if "tokens per day" in msg.lower() or "(tpd)" in msg.lower():
+        return 600.0
+    m_min = re.search(r"try again in\s+(\d+)m(?:(\d+(?:\.\d+)?)s)?", msg, re.IGNORECASE)
+    if m_min:
+        mins = float(m_min.group(1))
+        secs = float(m_min.group(2) or 0.0)
+        return max(1.0, min(mins * 60.0 + secs, 600.0))
     m_wait = re.search(r"try again in\s+(\d+(?:\.\d+)?)(ms|s)", msg, re.IGNORECASE)
     if not m_wait:
         return default_sec
@@ -133,7 +157,7 @@ async def _call_groq_chat(
     }
     if "gpt-oss" in model_name:
         body["reasoning_effort"] = "low"
-        body["max_completion_tokens"] = 1800
+        body["max_completion_tokens"] = 2200
     elif "qwen3" in model_name:
         body["reasoning_effort"] = "none"
         body["max_completion_tokens"] = 900
@@ -156,57 +180,62 @@ async def _generate_with_groq(
 ) -> Dict[str, Any]:
     settings = get_settings()
     candidates = _candidate_models(settings.groq_model, FALLBACK_GROQ_MODELS)
-    now = time.monotonic()
-    # Try non-cooled models first, ordered cleanly
-    ready = [m for m in candidates if _GROQ_COOLDOWN_UNTIL.get(m, 0.0) <= now]
-    cooled = sorted([m for m in candidates if m not in ready], key=lambda m: _GROQ_COOLDOWN_UNTIL.get(m, 0.0))
-    models_to_try = ready + cooled
     last_error: Optional[Exception] = None
 
-    for model_name in models_to_try:
-        cooldown_left = _GROQ_COOLDOWN_UNTIL.get(model_name, 0.0) - time.monotonic()
-        if cooldown_left > 0:
-            if cooldown_left <= 25.0:
-                await asyncio.sleep(cooldown_left)
-            else:
-                continue
+    for pass_idx in range(2):
+        now = time.monotonic()
+        ready = [m for m in candidates if _GROQ_COOLDOWN_UNTIL.get(m, 0.0) <= now]
+        cooled = sorted([m for m in candidates if m not in ready], key=lambda m: _GROQ_COOLDOWN_UNTIL.get(m, 0.0))
+        # On pass 0 try un-cooled models immediately; on pass 1 wait for the soonest cooldown (<= 22s)
+        models_to_try = ready if (pass_idx == 0 and ready) else cooled[:2]
 
-        use_json_format = True
-        for attempt in range(max_retries + 1):
-            try:
-                prompt_payload = user_prompt
-                if attempt > 0 and last_error is not None:
-                    prompt_payload = (
-                        f"{user_prompt}\n\n"
-                        "Return ONLY valid JSON matching the exact schema without markdown fences or reasoning text."
-                    )
-                return await _call_groq_chat(
-                    api_key=settings.groq_api_key,
-                    base_url=settings.groq_base_url,
-                    model_name=model_name,
-                    system_instruction=system_instruction,
-                    prompt_payload=prompt_payload,
-                    temperature=temperature,
-                    use_json_format=use_json_format,
-                )
-            except Exception as exc:
-                last_error = exc
-                msg = str(exc)
-                logger.warning(
-                    "Groq structured JSON failed (model=%s, attempt=%d): %s",
-                    model_name,
-                    attempt + 1,
-                    exc,
-                )
-                if "json_validate_failed" in msg.lower() and use_json_format:
-                    use_json_format = False
+        for model_name in models_to_try:
+            cooldown_left = _GROQ_COOLDOWN_UNTIL.get(model_name, 0.0) - time.monotonic()
+            if cooldown_left > 0:
+                if cooldown_left <= 22.0:
+                    await asyncio.sleep(cooldown_left)
+                else:
                     continue
-                if "429" in msg and "OTPM" not in msg and "too large" not in msg.lower():
-                    wait_sec = _parse_retry_after_seconds(msg)
-                    _GROQ_COOLDOWN_UNTIL[model_name] = time.monotonic() + wait_sec
-                    break
-                if _is_model_fallback_error(exc):
-                    break
+
+            use_json_format = True
+            for attempt in range(max_retries + 1):
+                try:
+                    prompt_payload = user_prompt
+                    if attempt > 0 and last_error is not None:
+                        prompt_payload = (
+                            f"{user_prompt}\n\n"
+                            "Return ONLY valid JSON matching the exact schema without markdown fences or reasoning text."
+                        )
+                    return await _call_groq_chat(
+                        api_key=settings.groq_api_key,
+                        base_url=settings.groq_base_url,
+                        model_name=model_name,
+                        system_instruction=system_instruction,
+                        prompt_payload=prompt_payload,
+                        temperature=temperature,
+                        use_json_format=use_json_format,
+                    )
+                except Exception as exc:
+                    last_error = exc
+                    msg = str(exc)
+                    logger.warning(
+                        "Groq structured JSON failed (model=%s, attempt=%d): %s: %s",
+                        model_name,
+                        attempt + 1,
+                        type(exc).__name__,
+                        exc,
+                    )
+                    if "json_validate_failed" in msg.lower() and use_json_format:
+                        use_json_format = False
+                        continue
+                    if "429" in msg and "OTPM" not in msg and "too large" not in msg.lower():
+                        wait_sec = _parse_retry_after_seconds(msg)
+                        _GROQ_COOLDOWN_UNTIL[model_name] = time.monotonic() + wait_sec
+                        break
+                    if _is_model_fallback_error(exc):
+                        if "OTPM" in msg:
+                            _GROQ_COOLDOWN_UNTIL[model_name] = time.monotonic() + 25.0
+                        break
 
     raise RuntimeError(f"Groq failed to produce valid structured JSON after retries: {last_error}")
 

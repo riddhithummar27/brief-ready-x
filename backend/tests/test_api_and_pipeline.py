@@ -1954,3 +1954,130 @@ def test_project_templates_decision_history_share_link_revocation_and_issue_expo
     assert rev.status_code == 200
     assert rev.json()["link"]["status"] == "revoked"
     assert client.get(f"/api/public/clarify/{tok}").status_code == 404
+
+
+def test_round3_multi_message_page_count_onprem_and_asap_audit():
+    from app.services.analysis_pipeline import (
+        _Stage2ClassifiedReq,
+        audit_stage2_classifications,
+        validate_evidence_stage3,
+    )
+
+    conflict_src = (
+        "Message 1: Website should contain 5 pages total. Only administrators can access analytics reports. "
+        "All customer data must be stored strictly on-premise.\n"
+        "Message 2: Website should contain 8 pages total. Every registered user can download analytics reports. "
+        "Store nightly backups on AWS S3."
+    )
+    items = [
+        _Stage2ClassifiedReq(
+            id="REQ-001",
+            title="Sleek payment integration",
+            description="Sleek payment integration with no named gateway",
+            requirement_type="integration",
+            classification=RequirementClassification.CONFIRMED,
+            exact_quotes=["All customer data must be stored strictly on-premise."],
+            reasoning="Confirmed by LLM pass",
+            priority=PriorityLevel.HIGH,
+            confidence=0.9,
+        ),
+        _Stage2ClassifiedReq(
+            id="REQ-002",
+            title="ASAP launch",
+            description="Launch immediately ASAP without calendar target",
+            requirement_type="business_rule",
+            classification=RequirementClassification.CONFIRMED,
+            exact_quotes=["Store nightly backups on AWS S3."],
+            reasoning="Confirmed by LLM pass",
+            priority=PriorityLevel.HIGH,
+            confidence=0.9,
+        ),
+    ]
+    audited = audit_stage2_classifications(validate_evidence_stage3(items, conflict_src), conflict_src)
+    assert all(r.classification == RequirementClassification.UNCLEAR for r in audited if r.code in ("REQ-001", "REQ-002"))
+    contradictions = [r for r in audited if r.classification == RequirementClassification.CONTRADICTORY]
+    c_titles = " | ".join(c.title.lower() for c in contradictions)
+    assert "page" in c_titles
+    assert "report" in c_titles
+    assert "on-premise" in c_titles or "residency" in c_titles
+
+
+def test_clear_saas_additional_context_and_no_false_opex_contamination():
+    from app.schemas.analysis import (
+        DependencyItem,
+        DependencyType,
+        EvidenceItem,
+        PriorityLevel,
+        RequirementClassification,
+        RequirementItem,
+        RequirementsBucket,
+        RiskItem,
+        RiskSeverity,
+    )
+    from app.services.analysis_pipeline import (
+        _Stage5to7Output,
+        augment_scopeshield_and_dependencies,
+        compute_completeness_report,
+        ensure_missing_dimension_coverage,
+    )
+
+    raw_req = (
+        "Build ClearDesk ticketing portal. Users sign in via SSO SAML 2.0 or email/password with MFA. "
+        "Acceptance target: p95 API latency under 300ms for 200 concurrent agents and 99.9% uptime SLA. "
+        "Excluded from v1: live phone call recording and mobile native iOS/Android apps. Deadline: 10 weeks. Budget: $45,000 USD."
+    )
+    add_ctx = "Budget: $45,000 USD; Timeline: 10 weeks; Stack: Next.js + FastAPI + PostgreSQL on AWS ECS."
+    confirmed = [
+        RequirementItem(
+            id=f"REQ-00{i}",
+            code=f"REQ-00{i}",
+            title=t,
+            description=d,
+            requirement_type=rt,
+            classification=RequirementClassification.CONFIRMED,
+            evidence=[EvidenceItem(quote=q, verified_in_source=True)],
+            reasoning="Confirmed explicitly in client specification.",
+            priority=PriorityLevel.HIGH,
+            evidence_verified=True,
+        )
+        for i, (t, d, rt, q) in enumerate(
+            [
+                ("SSO SAML 2.0 & MFA Auth", "Users sign in via SSO SAML 2.0 or email/password with MFA.", "security", "SSO SAML 2.0"),
+                ("SLA Latency & 200 Concurrent Agents", "Support 200 concurrent agents at <300ms p95 and 99.9% uptime SLA.", "non_functional", "200 concurrent agents"),
+                ("10-Week Timeline & $45,000 Budget", "Fixed $45,000 USD build delivered over 10 weeks.", "business_rule", "$45,000 USD"),
+            ],
+            start=1,
+        )
+    ]
+    enriched = ensure_missing_dimension_coverage(confirmed, raw_req, add_ctx)
+    missing_items = [r for r in enriched if r.classification == RequirementClassification.MISSING]
+    missing_blob = " ".join(f"{r.title} {r.description}".lower() for r in missing_items)
+    assert "technology stack" not in missing_blob
+    assert "payment gateway charges" not in missing_blob
+    assert "app store" not in missing_blob
+
+    bucket = RequirementsBucket(confirmed=confirmed, missing=missing_items)
+    stage5 = _Stage5to7Output(
+        risks=[
+            RiskItem(
+                name="Speculative Timeline Fear",
+                category="timeline",
+                severity=RiskSeverity.HIGH,
+                reason="Speculative",
+                is_source_supported=True,
+            )
+        ],
+        dependencies=[
+            DependencyItem(
+                source_node="FastAPI Service",
+                target_node="JWT Auth",
+                dependency_type=DependencyType.BLOCKER,
+                is_blocker=True,
+            )
+        ],
+    )
+    aug = augment_scopeshield_and_dependencies(bucket, raw_req, add_ctx, stage5)
+    assert aug.risks[0].severity == RiskSeverity.LOW
+    assert aug.dependencies[0].is_blocker is False
+    comp = compute_completeness_report(bucket, aug.deliverables, aug.client_questions, aug.risks, aug.dependencies)
+    assert comp.score >= 75, f"Expected clear SaaS score >= 75, got {comp.score}"

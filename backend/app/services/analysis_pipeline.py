@@ -337,7 +337,7 @@ _INDECISION_RE = re.compile(
 )
 _INTL_RE = re.compile(r"\b(international|global|worldwide|cross[- ]?border)\b", re.IGNORECASE)
 _SINGLE_CURRENCY_RE = re.compile(
-    r"\b(inr|usd|eur|gbp|aud)\b.*?\b(only|all\s+(?:product\s+)?prices)\b|\bprices\s+(?:should\s+be\s+|must\s+be\s+)?(?:displayed\s+)?(?:only\s+)?in\s+(?:inr|usd|eur|gbp|aud)\b",
+    r"\b(inr|usd|eur|gbp|aud)\b.*?\b(only|all\s+(?:product\s+)?pric(?:es?|ing))\b|\bpric(?:es?|ing)\s+(?:should\s+be\s+|must\s+be\s+)?(?:displayed\s+)?(?:is\s+displayed\s+)?(?:only\s+)?in\s+(?:inr|usd|eur|gbp|aud)\b",
     re.IGNORECASE,
 )
 _FX_SPEC_RE = re.compile(r"\b(multi[- ]?currency|currency\s+conversion|exchange\s+rate|\bfx\b|localized\s+pricing)\b", re.IGNORECASE)
@@ -628,7 +628,7 @@ def audit_stage2_classifications(
             [],
         )
 
-    onprem_s = next((s for s in sentences if re.search(r"\b(all\s+customer\s+data|all\s+data)\b.*\b(strictly\s+on-?prem|local\s+datacenter)\b", s, re.I)), None)
+    onprem_s = next((s for s in sentences if re.search(r"\b(all\s+customer\s+data|all\s+data)\b.*\b(strictly\s+on-?prem(?:ises?)?|local\s+datacenter)\b", s, re.I)), None)
     cloud_s = next((s for s in sentences if re.search(r"\b(aws|s3|azure|gcp|openai|cloud\s+api|public\s+cloud)\b", s, re.I)), None)
     if onprem_s and cloud_s and not any("residency" in a.title.lower() or "on-prem" in a.title.lower() for a in audited if a.classification == RequirementClassification.CONTRADICTORY):
         _add_contradiction(
@@ -1248,6 +1248,8 @@ def _parse_timeline_days(text: str) -> Optional[int]:
     if not m:
         m = re.search(r"\b(\d+(?:\.\d+)?)[- ](day|week|month)\s+(?:launch|deadline|timeline|delivery)\b", text, re.IGNORECASE)
     if not m:
+        m = re.search(r"\b(?:deadline|timeline|duration|deliver(?:y|ed)?(?:\s+over|\s+in)?)\s*[:\-]?\s*(?:is|of)?\s*(\d+(?:\.\d+)?)\s*(day|days|week|weeks|month|months)\b", text, re.IGNORECASE)
+    if not m:
         return None
     val = float(m.group(1))
     unit = m.group(2).lower()
@@ -1750,19 +1752,32 @@ _MINOR_DEV_TOOLING_RE = re.compile(
     r"linter|eslint|prettier|drill\s+schedule|disaster\s+recovery\s+testing|testing\s+schedule|"
     r"backup\s+retention|offsite\s+replication|cache\s+ttl|log\s+format|folder\s+structure|branching\s+strategy|"
     r"sequential\s+numbering|invoice\s+numbering|python(?:\s+and\s+node\.?js)?\s+version|version\s+specifications?|"
-    r"pdf\s+generation\s+engine)\b",
+    r"pdf\s+generation\s+engine|jwt\s+key\s+management|key\s+rotation|sso\s+(?:provider\s+)?metadata|"
+    r"bucket\s+naming|load\s+testing\s+(?:tool|criteria)|ci/cd\s+tools?|budget\s+allocation\s+detail)\b",
     re.IGNORECASE,
 )
 
 
 def filter_minor_engineering_missing(reqs: List[RequirementItem]) -> List[RequirementItem]:
-    """Ensure internal developer tooling defaults do not pollute missing client decisions."""
+    """Ensure internal developer tooling and secondary configuration defaults do not inflate critical missing penalties."""
+    confirmed_blob = " | ".join(
+        f"{r.title} {r.description}".lower()
+        for r in reqs
+        if r.classification == RequirementClassification.CONFIRMED
+    )
     filtered: List[RequirementItem] = []
     for r in reqs:
         if r.classification == RequirementClassification.MISSING:
             blob = f"{r.title} {r.description}"
             if _MINOR_DEV_TOOLING_RE.search(blob):
                 continue
+            if confirmed_blob and re.search(
+                r"\b(password\s+policy|mfa\s+method|audit\s+log\s+retention|retention\s+policy|deployment\s+strategy)\b",
+                blob,
+                re.I,
+            ):
+                if any(k in confirmed_blob for k in ("mfa", "saml", "jwt", "audit log", "sla")):
+                    r = r.model_copy(update={"priority": PriorityLevel.MEDIUM})
         filtered.append(r)
     return filtered
 

@@ -54,26 +54,25 @@ def _build_project_context_snapshot(detail: Dict[str, Any], active_section: Opti
             "id": r["id"],
             "code": r["code"],
             "title": r["title"],
-            "classification": r["classification"],
-            "priority": r["priority"],
+            "cls": r["classification"],
+            "prio": r["priority"],
             "status": r["status"],
-            "reasoning": r["reasoning"],
-            "clarification": r["clarification"],
-            "quotes": [e["quote"] for e in r.get("evidence", [])],
+            "clarification": str(r.get("clarification") or "")[:140],
+            "quote": next((e["quote"][:120] for e in r.get("evidence", []) if e.get("quote")), ""),
         }
-        for r in detail["requirements"]
+        for r in detail["requirements"][:25]
     ]
     questions = [
-        {"id": q["id"], "question_text": q["question_text"], "priority": q["priority"], "status": q["status"]}
-        for q in detail["client_questions"]
+        {"id": q["id"], "q": str(q.get("question_text") or "")[:120], "prio": q["priority"], "status": q["status"]}
+        for q in detail["client_questions"][:15]
     ]
     risks = [
-        {"id": rk["id"], "name": rk["name"], "severity": rk["severity"], "reason": rk["reason"]}
-        for rk in detail["risks"]
+        {"id": rk["id"], "name": rk["name"], "severity": rk["severity"], "reason": str(rk.get("reason") or "")[:120]}
+        for rk in detail["risks"][:10]
     ]
     deliverables = [
-        {"id": d["id"], "title": d["title"], "category": d["category"], "completed": d["completed"]}
-        for d in detail["deliverables"]
+        {"id": d["id"], "title": d["title"], "cat": d["category"], "done": d["completed"]}
+        for d in detail["deliverables"][:15]
     ]
     brief_titles = [{"id": s["id"], "title": s["title"]} for s in proj.get("brief_sections", [])]
 
@@ -81,17 +80,17 @@ def _build_project_context_snapshot(detail: Dict[str, Any], active_section: Opti
         {
             "project_name": proj["name"],
             "category": proj["category"],
-            "summary": proj["summary"],
+            "summary": str(proj.get("summary") or "")[:300],
             "completeness_score": proj["completeness_score"],
             "active_section": active_section,
-            "original_request": (orig.get("raw_text") or "")[:6000],
+            "original_request": (orig.get("raw_text") or "")[:2000],
             "requirements": reqs,
             "client_questions": questions,
             "risks": risks,
             "deliverables": deliverables,
             "brief_sections": brief_titles,
         },
-        indent=2,
+        separators=(",", ":"),
     )
 
 
