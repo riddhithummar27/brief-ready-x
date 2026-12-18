@@ -1,4 +1,4 @@
-import { AuthUser, getAuthHeader, getOrCreateSessionId } from "./session";
+import { AuthUser, clearAuthSession, getAuthHeader, getOrCreateSessionId, getSupabaseClient } from "./session";
 import type {
   BriefSection,
   BriefVersionRecord,
@@ -62,15 +62,43 @@ async function buildHeaders(isFormData = false): Promise<Record<string, string>>
   return headers;
 }
 
-async function request<T>(path: string, init: RequestInit = {}, isFormData = false): Promise<T> {
+async function fetchWithAuthRecovery(
+  path: string,
+  init: RequestInit = {},
+  isFormData = false
+): Promise<Response> {
   const headers = await buildHeaders(isFormData);
-  const res = await fetch(resolveApiUrl(path), {
+  let res = await fetch(resolveApiUrl(path), {
     ...init,
     headers: {
       ...headers,
       ...(init.headers as Record<string, string> | undefined),
     },
   });
+  if (res.status === 401 && headers.Authorization) {
+    clearAuthSession();
+    try {
+      await getSupabaseClient()?.auth.signOut();
+    } catch {
+      /* ignore signOut error */
+    }
+    if (!path.startsWith("/api/auth/")) {
+      const retryHeaders = await buildHeaders(isFormData);
+      delete retryHeaders.Authorization;
+      res = await fetch(resolveApiUrl(path), {
+        ...init,
+        headers: {
+          ...retryHeaders,
+          ...(init.headers as Record<string, string> | undefined),
+        },
+      });
+    }
+  }
+  return res;
+}
+
+async function request<T>(path: string, init: RequestInit = {}, isFormData = false): Promise<T> {
+  const res = await fetchWithAuthRecovery(path, init, isFormData);
   if (!res.ok) {
     let msg = `Request failed (${res.status})`;
     const text = await res.text();
@@ -620,10 +648,8 @@ export const api = {
     includeOriginalRequest = true,
     reportType: "brief" | "clarification" | "checklist" | "risk" = "brief"
   ): Promise<{ blob: Blob; filename: string; textPreview?: string }> => {
-    const headers = await buildHeaders(false);
-    const res = await fetch(resolveApiUrl(`/api/projects/${projectId}/export`), {
+    const res = await fetchWithAuthRecovery(`/api/projects/${projectId}/export`, {
       method: "POST",
-      headers,
       body: JSON.stringify({
         format,
         include_original_request: includeOriginalRequest,
@@ -649,8 +675,7 @@ export const api = {
     projectId: string,
     provider: "jira" | "linear" | "github"
   ): Promise<{ blob: Blob; filename: string }> => {
-    const headers = await buildHeaders(false);
-    const res = await fetch(resolveApiUrl(`/api/projects/${projectId}/issue-export/${provider}`), { headers });
+    const res = await fetchWithAuthRecovery(`/api/projects/${projectId}/issue-export/${provider}`);
     if (!res.ok) {
       let message = `Issue export failed (${res.status})`;
       try { message = (await res.json()).detail || message; } catch { /* keep fallback */ }
@@ -695,10 +720,8 @@ export const api = {
     projectId: string,
     format: "pdf" | "markdown" | "json"
   ): Promise<{ blob: Blob; filename: string }> => {
-    const headers = await buildHeaders(false);
-    const res = await fetch(resolveApiUrl(`/api/projects/${projectId}/blueprint/export`), {
+    const res = await fetchWithAuthRecovery(`/api/projects/${projectId}/blueprint/export`, {
       method: "POST",
-      headers,
       body: JSON.stringify({ format }),
     });
     if (!res.ok) {
