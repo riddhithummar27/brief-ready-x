@@ -764,7 +764,7 @@ def test_signup_verification_login_and_password_reset(client: TestClient, monkey
     monkeypatch.setenv("SMTP_PASS", "")
     get_settings.cache_clear()
 
-    # 1. Sign up generates 6-digit verification code
+    # 1. Sign up activates the account directly and issues a signed access token without OTP verification
     signup_res = client.post(
         "/api/auth/signup",
         headers=headers,
@@ -776,37 +776,21 @@ def test_signup_verification_login_and_password_reset(client: TestClient, monkey
     )
     assert signup_res.status_code == 201
     signup_data = signup_res.json()
-    assert signup_data["requires_verification"] is True
-    otp = signup_data["verification_code"]
-    assert len(otp) == 6 and otp.isdigit()
-
-    # 2. Login before verification must fail with 403
-    unverified_login = client.post(
-        "/api/auth/login",
-        headers=headers,
-        json={"email": "alex@briefready.test", "password": "Password123"},
-    )
-    assert unverified_login.status_code == 403
-
-    # 3. Wrong OTP fails
-    bad_verify = client.post(
-        "/api/auth/verify-email",
-        headers=headers,
-        json={"email": "alex@briefready.test", "code": "000000"},
-    )
-    assert bad_verify.status_code == 400
-
-    # 4. Valid OTP verifies email & issues signed access token
-    verify_res = client.post(
-        "/api/auth/verify-email",
-        headers=headers,
-        json={"email": "alex@briefready.test", "code": otp},
-    )
-    assert verify_res.status_code == 200
-    verify_data = verify_res.json()
-    assert verify_data["verified"] is True
-    token = verify_data["access_token"]
+    assert signup_data["requires_verification"] is False
+    token = signup_data["access_token"]
     assert token.startswith("brx_tok.")
+
+    # 2. Duplicate signup with the same email fails cleanly with 409
+    dup_res = client.post(
+        "/api/auth/signup",
+        headers=headers,
+        json={
+            "full_name": "Alex Rivera",
+            "email": "alex@briefready.test",
+            "password": "Password123",
+        },
+    )
+    assert dup_res.status_code == 409
 
     # 5. Authenticated /api/auth/me works
     me_res = client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"})

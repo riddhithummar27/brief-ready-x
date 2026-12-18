@@ -2738,12 +2738,9 @@ class BriefRepository:
                 (user_id, session_id),
             )
 
-    def register_user(self, full_name: str, email: str, password: str) -> Dict[str, Any]:
+    def register_user(self, full_name: str, email: str, password: str, session_id: str = "") -> Dict[str, Any]:
         norm_email = email.strip().lower()
         clean_name = full_name.strip()
-        code = f"{secrets.randbelow(900000) + 100000}"
-        code_hash = hash_verification_code("verify", norm_email, code)
-        expires_at = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()
         now = _utc_now()
         pw_hash = hash_password(password)
 
@@ -2759,8 +2756,9 @@ class BriefRepository:
                 {
                     "full_name": clean_name or existing.get("full_name", ""),
                     "password_hash": pw_hash,
-                    "verification_code_hash": code_hash,
-                    "verification_expires_at": expires_at,
+                    "email_verified": True if self.use_supabase else 1,
+                    "verification_code_hash": "",
+                    "verification_expires_at": None if self.use_supabase else "",
                 },
             )
         else:
@@ -2772,9 +2770,9 @@ class BriefRepository:
                         "full_name": clean_name,
                         "email": norm_email,
                         "password_hash": pw_hash,
-                        "email_verified": False,
-                        "verification_code_hash": code_hash,
-                        "verification_expires_at": expires_at,
+                        "email_verified": True,
+                        "verification_code_hash": "",
+                        "verification_expires_at": None,
                         "created_at": now,
                         "updated_at": now,
                     }
@@ -2786,15 +2784,17 @@ class BriefRepository:
                         """INSERT INTO users
                            (id, full_name, email, password_hash, email_verified, verification_code_hash,
                             verification_expires_at, created_at, updated_at)
-                           VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)""",
-                        (uid, clean_name, norm_email, pw_hash, code_hash, expires_at, now, now),
+                           VALUES (?, ?, ?, ?, 1, '', '', ?, ?)""",
+                        (uid, clean_name, norm_email, pw_hash, now, now),
                     )
                     row = dict(conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone())
 
+        if session_id:
+            self._bind_session_projects_to_user(session_id, str(row["id"]))
+        token = create_access_token(str(row["id"]), row["email"], row.get("full_name") or "")
         return {
             "user": self._public_user_dict(row),
-            "verification_code": code,
-            "expires_in_minutes": 15,
+            "access_token": token,
         }
 
     def resend_verification_code(self, email: str) -> Dict[str, Any]:
@@ -2865,9 +2865,13 @@ class BriefRepository:
         if not ex or not verify_password(password, ex.get("password_hash") or ""):
             raise HTTPException(status_code=401, detail="Invalid email or password.")
         if not ex.get("email_verified"):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Email not verified. Please enter your 6-digit verification code first.",
+            ex = self._update_user_by_id(
+                str(ex["id"]),
+                {
+                    "email_verified": True if self.use_supabase else 1,
+                    "verification_code_hash": "",
+                    "verification_expires_at": None if self.use_supabase else "",
+                },
             )
         self._bind_session_projects_to_user(session_id, str(ex["id"]))
         token = create_access_token(str(ex["id"]), ex["email"], ex.get("full_name") or "")

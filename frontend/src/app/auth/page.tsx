@@ -8,9 +8,7 @@ function AuthPageInner() {
   const params = useSearchParams();
   const modeParam = params.get("mode");
   const initialMode: AuthMode =
-    modeParam === "signup" || modeParam === "reset" || modeParam === "verify"
-      ? modeParam
-      : "signin";
+    modeParam === "signup" || modeParam === "reset" ? modeParam : "signin";
   return <AuthPortal initialMode={initialMode} />;
 }
 

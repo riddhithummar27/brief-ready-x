@@ -153,28 +153,13 @@ async def signup(
     actor: dict = Depends(get_actor_context),
     repo: BriefRepository = Depends(get_repository),
 ):
-    del actor
-    reg = repo.register_user(body.full_name, body.email, body.password)
-    code = reg["verification_code"]
-    emailed = _try_send_otp_email(
-        body.email,
-        "Verify your BriefReady X account",
-        f"Your BriefReady X verification code is: {code}\n\nThis code expires in {reg['expires_in_minutes']} minutes.",
-    )
-    resp = {
+    reg = repo.register_user(body.full_name, body.email, body.password, actor["session_id"])
+    return {
         "user": reg["user"],
-        "requires_verification": True,
-        "expires_in_minutes": reg["expires_in_minutes"],
-        "delivery_mode": "email" if emailed else "in_app",
-        "message": (
-            f"Verification code sent to {body.email}."
-            if emailed
-            else f"Enter the 6-digit verification code below to activate {body.email}."
-        ),
+        "access_token": reg["access_token"],
+        "requires_verification": False,
+        "message": f"Account created! Welcome to BriefReady X, {reg['user'].get('full_name') or body.email}.",
     }
-    if not emailed:
-        resp["verification_code"] = code
-    return resp
 
 
 @router.post("/verify-email")

@@ -546,7 +546,8 @@ export const api = {
   signup: (body: { full_name: string; email: string; password: string }) =>
     request<{
       user: AuthUser;
-      requires_verification: boolean;
+      access_token?: string;
+      requires_verification?: boolean;
       expires_in_minutes: number;
       delivery_mode: "email" | "in_app";
       message: string;
