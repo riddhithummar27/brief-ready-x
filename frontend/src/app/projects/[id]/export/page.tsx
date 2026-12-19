@@ -2,7 +2,7 @@
 
 import React, { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Check, Copy, Download, FileCode2, FileSpreadsheet, FileText, Shield } from "lucide-react";
+import { Check, Copy, Download, FileCode2, FileSpreadsheet, FileText, Shield, Ticket } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { Badge, Button, Card } from "@/components/ui/primitives";
 import { api } from "@/lib/api";
@@ -62,6 +62,7 @@ export default function ExportCenterPage({ params }: { params: { id: string } })
   const [busyFmt, setBusyFmt] = useState<string | null>(null);
   const [previewText, setPreviewText] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [busyProvider, setBusyProvider] = useState<string | null>(null);
 
   const { data } = useQuery({
     queryKey: ["project", params.id],
@@ -113,6 +114,24 @@ export default function ExportCenterPage({ params }: { params: { id: string } })
         description: err instanceof Error ? err.message : "Error",
         variant: "error",
       });
+    }
+  };
+
+  const handleIssueExport = async (provider: "jira" | "linear" | "github") => {
+    setBusyProvider(provider);
+    try {
+      const { blob, filename } = await api.exportIssues(params.id, provider);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+      pushToast({ title: `${provider[0].toUpperCase()}${provider.slice(1)} issue file downloaded`, description: "Import the file into your project tracker.", variant: "success" });
+    } catch (err) {
+      pushToast({ title: "Issue export failed", description: err instanceof Error ? err.message : "Error", variant: "error" });
+    } finally {
+      setBusyProvider(null);
     }
   };
 
@@ -201,6 +220,19 @@ export default function ExportCenterPage({ params }: { params: { id: string } })
             );
           })}
         </div>
+
+        <Card className="p-5 space-y-4 rounded-xl border-[#E2E6F0] bg-white dark:bg-[#172443]">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-xl bg-[#EAF0FF] text-[#315EF5] flex items-center justify-center"><Ticket className="w-4 h-4" /></div>
+            <div><h2 className="font-heading font-bold text-sm text-[#172443] dark:text-white">Export approved scope to an issue tracker</h2><p className="text-xs text-[#555F72] dark:text-[#A1ABC2] mt-1">Only client-approved requirements and linked deliverables are included. Download a file to import.</p></div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            {(["jira", "linear", "github"] as const).map((provider) => <Button key={provider} variant="outline" disabled={busyProvider !== null} onClick={() => handleIssueExport(provider)}>
+              <Download className="w-4 h-4" /> {busyProvider === provider ? "Preparing…" : `Download ${provider === "github" ? "GitHub" : provider[0].toUpperCase() + provider.slice(1)} issues`}
+            </Button>)}
+          </div>
+          <p className="text-[11px] text-[#798398]">Jira and Linear exports are CSV. GitHub export is JSON in issue title/body format; no tracker credentials are needed.</p>
+        </Card>
 
         {previewText && (
           <Card className="p-5 space-y-2">

@@ -3,11 +3,12 @@
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Bot,
   FilePlus2,
   FolderOpen,
+  History,
   HelpCircle,
   Layers,
   LayoutDashboard,
@@ -17,16 +18,19 @@ import {
   Mail,
   Menu,
   Moon,
+  RotateCcw,
   Settings,
   Share2,
   Shield,
   SlidersHorizontal,
+  Sparkles,
   Sun,
   UserCheck,
   X,
 } from "lucide-react";
 import { BriefReadyLogo } from "@/components/brand/BriefReadyLogo";
 import { api } from "@/lib/api";
+import { JUDGE_DEMO_CREDENTIALS } from "@/lib/demoScenarios";
 import {
   AuthUser,
   clearAuthSession,
@@ -51,32 +55,43 @@ export function AppShell({
   actions?: React.ReactNode;
 }) {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const routerRef = useRef(router);
   routerRef.current = router;
   const pathname = usePathname();
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const [isAuthed, setIsAuthed] = useState(false);
-
+  const [resettingDemo, setResettingDemo] = useState(false);
   useEffect(() => {
-    const sync = () => {
+    let active = true;
+    const redirect = () => {
+      const target = pathname && pathname !== "/" ? pathname : "/dashboard";
+      routerRef.current.replace(`/login?next=${encodeURIComponent(target)}`);
+    };
+    const sync = async () => {
       const ok = hasAuthenticatedSession();
       setIsAuthed(ok);
       setAuthUser(getStoredAuthUser());
-      setAuthChecked(true);
-      if (!ok) {
-        const target = pathname && pathname !== "/" ? pathname : "/dashboard";
-        routerRef.current.replace(`/login?next=${encodeURIComponent(target)}`);
+      if (ok) {
+        setAuthChecked(true);
+        return;
+      }
+      setAuthChecked(false);
+      if (active) {
+        setAuthChecked(true);
+        redirect();
       }
     };
-    sync();
+    void sync();
     window.addEventListener("brx-auth-changed", sync);
     window.addEventListener("storage", sync);
     return () => {
+      active = false;
       window.removeEventListener("brx-auth-changed", sync);
       window.removeEventListener("storage", sync);
     };
-  }, [pathname]);
+  }, [pathname, projectId]);
   const {
     activeProjectId,
     darkMode,
@@ -117,6 +132,12 @@ export function AppShell({
       match: (p: string) => p.startsWith("/analyze"),
     },
     {
+      href: "/scenarios",
+      label: "Demo Scenarios",
+      icon: Sparkles,
+      match: (p: string) => p === "/scenarios",
+    },
+    {
       href: "/projects",
       label: "All Projects",
       icon: FolderOpen,
@@ -128,6 +149,12 @@ export function AppShell({
       icon: HelpCircle,
       badge: unresolvedTotal > 0 ? unresolvedTotal : undefined,
       match: (p: string) => p.includes("/questions"),
+    },
+    {
+      href: targetProjectId ? `/projects/${targetProjectId}/decisions` : "/projects",
+      label: "Decision History",
+      icon: History,
+      match: (p: string) => p.includes("/decisions"),
     },
     {
       href: targetProjectId ? `/projects/${targetProjectId}/send-mail` : "/projects",
@@ -235,7 +262,9 @@ export function AppShell({
                 {authUser.full_name || authUser.email}
               </p>
               <p className="text-[10px] text-[#555F72] dark:text-[#A1ABC2] truncate">
-                Verified Account
+                {authUser.email?.toLowerCase() === JUDGE_DEMO_CREDENTIALS.email
+                  ? "Judge Demo Workspace"
+                  : "Verified Account"}
               </p>
             </div>
             <button
@@ -266,6 +295,27 @@ export function AppShell({
             </Link>
           </div>
         )}
+        {authUser?.email?.toLowerCase() === JUDGE_DEMO_CREDENTIALS.email && (
+          <button
+            type="button"
+            disabled={resettingDemo}
+            onClick={async () => {
+              setResettingDemo(true);
+              try {
+                await api.resetDemoData();
+                await queryClient.invalidateQueries({ queryKey: ["projects"] });
+                onNavigate?.();
+                router.push("/scenarios");
+              } finally {
+                setResettingDemo(false);
+              }
+            }}
+            className="w-full h-8 rounded-lg border border-[#315EF5]/35 bg-[#EAF0FF] dark:bg-[#23335A] text-[#172443] dark:text-white text-xs font-semibold flex items-center justify-center gap-1.5 hover:bg-[#315EF5] hover:text-white transition"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            {resettingDemo ? "Resetting Demo..." : "Reset Demo Data"}
+          </button>
+        )}
         <button
           type="button"
           onClick={() => {
@@ -294,13 +344,20 @@ export function AppShell({
   return (
     <div className="min-h-screen flex flex-col lg:flex-row bg-[#F7F8FA] dark:bg-[#0F1629] text-[#20283A] dark:text-[#F7F8FA]">
       {/* Mobile Top Bar */}
-      <header className="lg:hidden bg-white dark:bg-[#172443] border-b border-[#E2E6F0] dark:border-[#232F4F] px-4 py-3 flex items-center justify-between sticky top-0 z-30">
-        <Link href="/" className="flex items-center gap-2">
-          <BriefReadyLogo size={26} />
-          <span className="font-headline font-bold text-base text-[#172443] dark:text-white">
-            BriefReady <span className="text-[#315EF5]">X</span>
-          </span>
-        </Link>
+      <header className="lg:hidden bg-white dark:bg-[#172443] border-b border-[#E2E6F0] dark:border-[#232F4F] px-4 py-3 flex items-center justify-between gap-2 sticky top-0 z-30">
+        <div className="flex items-center gap-2 min-w-0">
+          <Link href="/" className="flex items-center gap-2 shrink-0">
+            <BriefReadyLogo size={26} />
+            <span className="font-headline font-bold text-base text-[#172443] dark:text-white">
+              BriefReady <span className="text-[#315EF5]">X</span>
+            </span>
+          </Link>
+          {title && (
+            <span className="text-xs font-semibold text-[#555F72] dark:text-[#A1ABC2] truncate border-l border-[#E2E6F0] dark:border-[#3A4667] pl-2">
+              {title}
+            </span>
+          )}
+        </div>
         <div className="flex items-center gap-2">
           <button
             type="button"

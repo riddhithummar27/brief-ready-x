@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -18,8 +19,10 @@ from fastapi import HTTPException, status
 from app.core.config import get_settings
 from app.core.security import (
     create_access_token,
+    create_clarification_share_token,
     hash_password,
     hash_verification_code,
+    verify_clarification_share_token,
     verify_password,
 )
 from app.schemas.analysis import (
@@ -251,10 +254,47 @@ class BriefRepository:
                     is_read INTEGER DEFAULT 0,
                     created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS client_share_links (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    token_hash TEXT NOT NULL UNIQUE,
+                    expires_at TEXT NOT NULL,
+                    revoked_at TEXT,
+                    created_by_user_id TEXT,
+                    owner_session_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_client_share_links_project
+                    ON client_share_links(project_id, created_at DESC);
+                CREATE TABLE IF NOT EXISTS email_send_requests (
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    idempotency_key TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'processing',
+                    response_json TEXT DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (project_id, idempotency_key)
+                );
+                CREATE TABLE IF NOT EXISTS project_decisions (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    decision_type TEXT NOT NULL,
+                    subject TEXT NOT NULL,
+                    decision_text TEXT NOT NULL,
+                    actor_name TEXT NOT NULL DEFAULT '',
+                    actor_email TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_project_decisions_project
+                    ON project_decisions(project_id, created_at DESC);
                 CREATE TABLE IF NOT EXISTS users (
                     id TEXT PRIMARY KEY,
                     full_name TEXT DEFAULT '',
+                    username TEXT DEFAULT '',
                     email TEXT UNIQUE NOT NULL,
+                    pending_email TEXT DEFAULT '',
+                    email_change_code_hash TEXT DEFAULT '',
+                    email_change_expires_at TEXT DEFAULT '',
                     password_hash TEXT NOT NULL,
                     email_verified INTEGER DEFAULT 0,
                     verification_code_hash TEXT DEFAULT '',
@@ -266,10 +306,26 @@ class BriefRepository:
                 );
                 """
             )
+            user_columns = {row[1] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
+            for column, definition in (
+                ("username", "TEXT DEFAULT ''"),
+                ("pending_email", "TEXT DEFAULT ''"),
+                ("email_change_code_hash", "TEXT DEFAULT ''"),
+                ("email_change_expires_at", "TEXT DEFAULT ''"),
+            ):
+                if column not in user_columns:
+                    conn.execute(f"ALTER TABLE users ADD COLUMN {column} {definition}")
+            conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_nocase ON users(username COLLATE NOCASE) WHERE username <> ''")
 
     def _assert_access(self, project: Dict[str, Any], actor: dict) -> None:
-        if actor.get("user_id") and project.get("user_id") == actor.get("user_id"):
-            return
+        owner_uid = project.get("user_id")
+        if owner_uid:
+            if actor.get("user_id") == owner_uid:
+                return
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You do not have access to this project.",
+            )
         if project.get("owner_session_id") == actor.get("session_id"):
             return
         raise HTTPException(
@@ -380,6 +436,7 @@ class BriefRepository:
             analysis.requirements.confirmed
             + analysis.requirements.unclear
             + analysis.requirements.missing
+            + analysis.requirements.assumption
             + analysis.requirements.contradictory
         )
 
@@ -689,9 +746,44 @@ class BriefRepository:
                 p["unresolved_questions_count"] = int(q_map.get(p["id"], 0))
                 p["risk_level"] = r_map.get(p["id"], "low" if p.get("completeness_score", 0) >= 75 else "medium")
         else:
+            pids = [p["id"] for p in projects]
+            q_map: Dict[str, int] = {}
+            r_map: Dict[str, str] = {}
+            sev_rank = {"critical": 4, "high": 3, "medium": 2, "low": 1}
+            try:
+                q_rows = (
+                    self._supabase.table("client_questions")
+                    .select("project_id,status")
+                    .in_("project_id", pids)
+                    .execute()
+                    .data
+                    or []
+                )
+                for q in q_rows:
+                    if q.get("status") not in ("answered", "dismissed"):
+                        pid = str(q.get("project_id") or "")
+                        q_map[pid] = q_map.get(pid, 0) + 1
+                r_rows = (
+                    self._supabase.table("risks")
+                    .select("project_id,severity,status")
+                    .in_("project_id", pids)
+                    .execute()
+                    .data
+                    or []
+                )
+                for r in r_rows:
+                    if r.get("status") == "mitigated":
+                        continue
+                    pid = str(r.get("project_id") or "")
+                    sev = str(r.get("severity") or "low").lower()
+                    cur = r_map.get(pid, "low")
+                    if sev_rank.get(sev, 0) > sev_rank.get(cur, 0):
+                        r_map[pid] = sev
+            except Exception as exc:
+                logger.warning("Supabase summary enrichment fallback used: %s", exc)
             for p in projects:
-                p.setdefault("unresolved_questions_count", 0)
-                p.setdefault("risk_level", "medium")
+                p["unresolved_questions_count"] = int(q_map.get(p["id"], 0))
+                p["risk_level"] = r_map.get(p["id"], "low" if p.get("completeness_score", 0) >= 75 else "medium")
         return projects
 
     def list_projects(self, actor: dict) -> List[Dict[str, Any]]:
@@ -700,21 +792,26 @@ class BriefRepository:
             rows = query.execute().data or []
             visible = [
                 r for r in rows
-                if (actor.get("user_id") and r.get("user_id") == actor.get("user_id"))
-                or r.get("owner_session_id") == actor["session_id"]
+                if not r.get("is_demo")
+                and (
+                    (bool(r.get("user_id")) and actor.get("user_id") == r.get("user_id"))
+                    or (not r.get("user_id") and r.get("owner_session_id") == actor["session_id"])
+                )
             ]
             return self._enrich_projects_summary(visible)
 
         with self._conn() as conn:
             if actor.get("user_id"):
                 rows = conn.execute(
-                    """SELECT * FROM projects WHERE owner_session_id = ? OR user_id = ?
+                    """SELECT * FROM projects
+                       WHERE is_demo = 0
+                         AND (user_id = ? OR (user_id IS NULL AND owner_session_id = ?))
                        ORDER BY updated_at DESC""",
-                    (actor["session_id"], actor["user_id"]),
+                    (actor["user_id"], actor["session_id"]),
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    """SELECT * FROM projects WHERE owner_session_id = ?
+                    """SELECT * FROM projects WHERE is_demo = 0 AND owner_session_id = ?
                        ORDER BY updated_at DESC""",
                     (actor["session_id"],),
                 ).fetchall()
@@ -856,6 +953,7 @@ class BriefRepository:
             "approved_requirement_codes": list(raw.get("approved_requirement_codes") or []),
             "approved_by_client_at": raw.get("approved_by_client_at"),
             "client_approval_note": str(raw.get("client_approval_note") or ""),
+            "scope_baselines": list(raw.get("scope_baselines") or []),
         }
         next_at = merged.get("next_followup_at")
         open_q = any(q.get("status") != "answered" for q in (qs or []))
@@ -1130,12 +1228,11 @@ class BriefRepository:
 
         report = compute_completeness_report(bucket, delivs, qs, rks, deps)
         breakdown = report.model_dump()
-        existing_collab = (detail["project"].get("completeness_breakdown") or {}).get("collaboration")
-        if isinstance(existing_collab, dict):
-            breakdown["collaboration"] = existing_collab
-        existing_blueprint = (detail["project"].get("completeness_breakdown") or {}).get("blueprint")
-        if isinstance(existing_blueprint, dict):
-            breakdown["blueprint"] = existing_blueprint
+        existing_bd = detail["project"].get("completeness_breakdown") or {}
+        for preserved_key in ("collaboration", "blueprint", "share_links", "decision_history"):
+            val = existing_bd.get(preserved_key)
+            if val is not None:
+                breakdown[preserved_key] = val
         now = _utc_now()
         if self.use_supabase:
             self._supabase.table("projects").update(
@@ -1435,6 +1532,15 @@ class BriefRepository:
 
         ans_text = str(clean.get("client_answer") or "").strip()
         if ans_text and updated.get("status") == "answered":
+            if ans_text != str(row.get("client_answer") or "").strip():
+                self._record_project_decision(
+                    row["project_id"],
+                    "question_answered",
+                    updated.get("question_text") or "Clarification answered",
+                    ans_text,
+                    actor.get("user_name") or "Project team member",
+                    actor.get("user_email") or "",
+                )
             self._apply_answers_and_scope_alerts(row["project_id"], actor, [(updated, ans_text)], trigger_regenerate=False)
         else:
             self._recompute_project_completeness(row["project_id"], actor)
@@ -1444,7 +1550,7 @@ class BriefRepository:
         proj = self.get_project_raw(project_id, actor)
         breakdown = dict(proj.get("completeness_breakdown") or {})
         collab = self._merge_collab_defaults(breakdown.get("collaboration") or {})
-        for k in ("client_email", "client_name", "reminder_hours", "auto_followup_enabled", "last_sent_at", "next_followup_at", "followup_count", "email_history", "approved_requirement_codes", "approved_by_client_at", "client_approval_note"):
+        for k in ("client_email", "client_name", "reminder_hours", "auto_followup_enabled", "last_sent_at", "next_followup_at", "followup_count", "email_history", "approved_requirement_codes", "approved_by_client_at", "client_approval_note", "scope_baselines"):
             if k in updates and updates[k] is not None:
                 collab[k] = updates[k]
         breakdown["collaboration"] = collab
@@ -1459,9 +1565,43 @@ class BriefRepository:
                 )
         return collab
 
+    def freeze_approved_scope(self, project_id: str, actor: dict) -> Dict[str, Any]:
+        """Save an immutable, versioned snapshot of client-approved requirements."""
+        detail = self.get_project_detail(project_id, actor)
+        collaboration = detail.get("collaboration") or {}
+        requested_codes = {str(code).strip().upper() for code in collaboration.get("approved_requirement_codes") or []}
+        approved = [
+            item for item in detail.get("requirements", [])
+            if str(item.get("code") or "").strip().upper() in requested_codes
+        ]
+        if not approved:
+            raise HTTPException(status_code=409, detail="Get client approval for at least one requirement before freezing the scope.")
+        approved_codes = {str(item.get("code") or "").strip().upper() for item in approved}
+        prior = list(collaboration.get("scope_baselines") or [])
+        snapshot = {
+            "id": _new_uuid(),
+            "version": len(prior) + 1,
+            "frozen_at": _utc_now(),
+            "frozen_by": actor.get("user_name") or actor.get("user_email") or "Project owner",
+            "requirement_codes": sorted(approved_codes),
+            "requirements": [
+                {"code": item.get("code"), "title": item.get("title"), "description": item.get("description")}
+                for item in approved
+            ],
+        }
+        self.update_collaboration_state(project_id, actor, {"scope_baselines": [*prior, snapshot]})
+        self.add_activity(
+            project_id, actor, "scope_baseline_frozen",
+            f"Scope baseline v{snapshot['version']} frozen",
+            f"Captured {len(approved)} client-approved requirement(s): {', '.join(snapshot['requirement_codes'][:12])}",
+            "success",
+        )
+        return snapshot
+
     def save_project_blueprint(self, project_id: str, actor: dict, blueprint: Dict[str, Any]) -> Dict[str, Any]:
         proj = self.get_project_raw(project_id, actor)
         breakdown = dict(proj.get("completeness_breakdown") or {})
+        had_blueprint = isinstance(breakdown.get("blueprint"), dict)
         breakdown["blueprint"] = blueprint
         now = _utc_now()
         if self.use_supabase:
@@ -1475,8 +1615,8 @@ class BriefRepository:
         self.add_activity(
             project_id=project_id,
             actor=actor,
-            event_type="blueprint_generated",
-            title="Generated Technical Blueprint & Roadmap",
+            event_type="blueprint_updated" if had_blueprint else "blueprint_generated",
+            title="Updated Technical Blueprint & Roadmap" if had_blueprint else "Generated Technical Blueprint & Roadmap",
             detail=(
                 f"{len(blueprint.get('tech_stack') or [])} stack layers, "
                 f"{len(blueprint.get('database_tables') or [])} DB tables, "
@@ -1485,6 +1625,62 @@ class BriefRepository:
             severity="success",
         )
         return blueprint
+
+    def _is_missing_table_error(self, exc: Exception) -> bool:
+        msg = str(exc).lower()
+        return "pgrst205" in msg or "could not find the table" in msg or "does not exist" in msg
+
+    def claim_email_send_safe(self, project_id: str, actor: dict, idempotency_key: str) -> Dict[str, Any]:
+        try:
+            return self.claim_email_send_request(project_id, actor, idempotency_key)
+        except Exception as exc:
+            if not self._is_missing_table_error(exc):
+                raise
+        proj = self.get_project_raw(project_id, actor)
+        if not re.fullmatch(r"[A-Za-z0-9._:-]{16,80}", idempotency_key or ""):
+            raise HTTPException(status_code=400, detail="A valid email send request key is required.")
+        breakdown = dict(proj.get("completeness_breakdown") or {})
+        store = dict(breakdown.get("email_send_requests") or {})
+        existing = store.get(idempotency_key)
+        if existing:
+            return {
+                "claimed": False,
+                "status": existing.get("status") or "processing",
+                "response": existing.get("response") or {},
+            }
+        store[idempotency_key] = {"status": "processing", "response": {}, "updated_at": _utc_now()}
+        # Keep most recent 25 keys bounded in JSON
+        if len(store) > 25:
+            for k in list(store.keys())[:-25]:
+                store.pop(k, None)
+        breakdown["email_send_requests"] = store
+        self.update_project(project_id, actor, {"completeness_breakdown": breakdown})
+        return {"claimed": True, "status": "processing", "response": {}}
+
+    def complete_email_send_safe(
+        self,
+        project_id: str,
+        actor: dict,
+        idempotency_key: str,
+        status_value: str,
+        response_payload: Dict[str, Any],
+    ) -> None:
+        try:
+            self.complete_email_send_request(project_id, actor, idempotency_key, status_value, response_payload)
+            return
+        except Exception as exc:
+            if not self._is_missing_table_error(exc):
+                raise
+        proj = self.get_project_raw(project_id, actor)
+        breakdown = dict(proj.get("completeness_breakdown") or {})
+        store = dict(breakdown.get("email_send_requests") or {})
+        store[idempotency_key] = {
+            "status": status_value,
+            "response": response_payload,
+            "updated_at": _utc_now(),
+        }
+        breakdown["email_send_requests"] = store
+        self.update_project(project_id, actor, {"completeness_breakdown": breakdown})
 
     def record_email_outreach(
         self,
@@ -1548,6 +1744,81 @@ class BriefRepository:
             self.add_activity(project_id, actor, "client_email_drafted", f"Prepared clarification email for {client_email}", f"Subject: {subject} (SMTP not configured)", "info")
         return updated_collab
 
+    def claim_email_send_request(self, project_id: str, actor: dict, idempotency_key: str) -> Dict[str, Any]:
+        """Atomically claim a caller-provided key before an outbound send is attempted."""
+        self.get_project_raw(project_id, actor)
+        if not re.fullmatch(r"[A-Za-z0-9._:-]{16,80}", idempotency_key or ""):
+            raise HTTPException(status_code=400, detail="A valid email send request key is required.")
+        now = _utc_now()
+        row = {
+            "project_id": project_id,
+            "idempotency_key": idempotency_key,
+            "status": "processing",
+            "response_json": {} if self.use_supabase else "{}",
+            "created_at": now,
+            "updated_at": now,
+        }
+        if self.use_supabase:
+            try:
+                self._supabase.table("email_send_requests").insert(row).execute()
+                return {"claimed": True, "status": "processing", "response": {}}
+            except Exception:
+                existing = self._supabase.table("email_send_requests").select(
+                    "status,response_json"
+                ).eq("project_id", project_id).eq("idempotency_key", idempotency_key).limit(1).execute()
+                if not existing.data:
+                    raise
+                item = existing.data[0]
+                response = item.get("response_json") or {}
+                if isinstance(response, str):
+                    try:
+                        response = json.loads(response)
+                    except json.JSONDecodeError:
+                        response = {}
+                return {"claimed": False, "status": item.get("status", "processing"), "response": response}
+        with self._conn() as conn:
+            cursor = conn.execute(
+                "INSERT OR IGNORE INTO email_send_requests "
+                "(project_id,idempotency_key,status,response_json,created_at,updated_at) VALUES (?,?,?,?,?,?)",
+                (project_id, idempotency_key, "processing", "{}", now, now),
+            )
+            if cursor.rowcount:
+                return {"claimed": True, "status": "processing", "response": {}}
+            existing = conn.execute(
+                "SELECT status,response_json FROM email_send_requests WHERE project_id = ? AND idempotency_key = ?",
+                (project_id, idempotency_key),
+            ).fetchone()
+            return {
+                "claimed": False,
+                "status": existing["status"],
+                "response": json.loads(existing["response_json"] or "{}"),
+            }
+
+    def complete_email_send_request(
+        self,
+        project_id: str,
+        actor: dict,
+        idempotency_key: str,
+        status_value: str,
+        response: Dict[str, Any],
+    ) -> None:
+        self.get_project_raw(project_id, actor)
+        clean_status = status_value if status_value in ("completed", "failed") else "failed"
+        now = _utc_now()
+        if self.use_supabase:
+            self._supabase.table("email_send_requests").update({
+                "status": clean_status,
+                "response_json": response,
+                "updated_at": now,
+            }).eq("project_id", project_id).eq("idempotency_key", idempotency_key).execute()
+            return
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE email_send_requests SET status = ?, response_json = ?, updated_at = ? "
+                "WHERE project_id = ? AND idempotency_key = ?",
+                (clean_status, json.dumps(response), now, project_id, idempotency_key),
+            )
+
     def _insert_scope_alert_risk(self, project_id: str, actor: dict, alert: Dict[str, Any]) -> None:
         now = _utc_now()
         rid = _new_uuid()
@@ -1597,6 +1868,7 @@ class BriefRepository:
         detail = self.get_project_detail(project_id, actor)
         reqs = detail["requirements"]
         orig_text = (detail.get("original_request") or {}).get("raw_text") or ""
+
         updated_requirements_count = 0
 
         for q_obj, ans in answered_pairs:
@@ -1620,7 +1892,7 @@ class BriefRepository:
             if matched_req is not None:
                 next_cls = (
                     "confirmed"
-                    if matched_req.get("classification") in ("unclear", "missing")
+                    if matched_req.get("classification") in ("unclear", "missing", "assumption")
                     else matched_req.get("classification", "confirmed")
                 )
                 self.update_requirement(
@@ -1643,6 +1915,13 @@ class BriefRepository:
             )
 
         scope_alerts = detect_scope_changes_from_answers(orig_text, answered_pairs)
+        baselines = ((detail.get("collaboration") or {}).get("scope_baselines") or [])
+        if scope_alerts and baselines:
+            baseline = baselines[-1]
+            for alert in scope_alerts:
+                alert["name"] = f"Post-baseline: {alert['name']}"
+                alert["reason"] += f" This was identified after scope baseline v{baseline.get('version')} was frozen on {str(baseline.get('frozen_at') or '')[:10]}."
+                alert["scope_baseline_version"] = baseline.get("version")
         for alert in scope_alerts:
             self._insert_scope_alert_risk(project_id, actor, alert)
             self.add_activity(project_id, actor, "scope_change_detected", alert["name"], alert["reason"], "warning")
@@ -1682,6 +1961,247 @@ class BriefRepository:
                 self.get_project_raw(pid, actor)
                 conn.execute("DELETE FROM client_questions WHERE id = ?", (question_id,))
         self._recompute_project_completeness(pid, actor)
+
+    @staticmethod
+    def _is_missing_table_error(exc: Exception) -> bool:
+        code = getattr(exc, "code", None)
+        msg = str(exc)
+        return code == "PGRST205" or "PGRST205" in msg or "Could not find the table" in msg
+
+    @staticmethod
+    def _share_token_hash(token: str) -> str:
+        return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+    def create_client_share_link(
+        self,
+        project_id: str,
+        actor: dict,
+        expires_in_days: int = 30,
+        revoke_existing: bool = True,
+    ) -> Dict[str, Any]:
+        """Create (and optionally rotate) a project's public clarification link and return the new token once."""
+        if expires_in_days < 1 or expires_in_days > 365:
+            raise HTTPException(status_code=400, detail="Link expiry must be between 1 and 365 days.")
+        proj = self.get_project_raw(project_id, actor)
+        now = datetime.now(timezone.utc)
+        now_text = now.isoformat()
+        expires_at = (now + timedelta(days=expires_in_days)).isoformat()
+        token = secrets.token_urlsafe(32)
+        row = {
+            "id": _new_uuid(),
+            "project_id": project_id,
+            "token_hash": self._share_token_hash(token),
+            "expires_at": expires_at,
+            "revoked_at": None,
+            "created_by_user_id": actor.get("user_id"),
+            "owner_session_id": actor["session_id"],
+            "created_at": now_text,
+        }
+        if self.use_supabase:
+            try:
+                if revoke_existing:
+                    self._supabase.table("client_share_links").update({"revoked_at": now_text}).eq(
+                        "project_id", project_id
+                    ).is_("revoked_at", "null").execute()
+                self._supabase.table("client_share_links").insert(row).execute()
+            except Exception as exc:
+                if not self._is_missing_table_error(exc):
+                    raise
+                # Fallback when migration 003 has not been applied on remote Supabase yet:
+                # embed a signed clarification token inside completeness_breakdown.share_links.
+                token = create_clarification_share_token(project_id)
+                row["token_hash"] = self._share_token_hash(token)
+                breakdown = dict(proj.get("completeness_breakdown") or {})
+                links = list(breakdown.get("share_links") or [])
+                if revoke_existing:
+                    for lk in links:
+                        if not lk.get("revoked_at"):
+                            lk["revoked_at"] = now_text
+                links.insert(0, {
+                    "id": row["id"],
+                    "project_id": project_id,
+                    "token_hash": row["token_hash"],
+                    "expires_at": expires_at,
+                    "revoked_at": None,
+                    "created_at": now_text,
+                })
+                breakdown["share_links"] = links[:20]
+                self._supabase.table("projects").update(
+                    {"completeness_breakdown": breakdown, "updated_at": now_text}
+                ).eq("id", project_id).execute()
+        else:
+            with self._conn() as conn:
+                if revoke_existing:
+                    conn.execute(
+                        "UPDATE client_share_links SET revoked_at = ? WHERE project_id = ? AND revoked_at IS NULL",
+                        (now_text, project_id),
+                    )
+                conn.execute(
+                    """INSERT INTO client_share_links
+                       (id, project_id, token_hash, expires_at, revoked_at, created_by_user_id, owner_session_id, created_at)
+                       VALUES (?, ?, ?, ?, NULL, ?, ?, ?)""",
+                    (row["id"], project_id, row["token_hash"], expires_at, actor.get("user_id"), actor["session_id"], now_text),
+                )
+        self.add_activity(project_id, actor, "client_link_created", "Created a client clarification link", f"Expires {expires_at}")
+        return {"id": row["id"], "share_token": token, "expires_at": expires_at, "created_at": now_text}
+
+    def list_client_share_links(self, project_id: str, actor: dict) -> List[Dict[str, Any]]:
+        proj = self.get_project_raw(project_id, actor)
+        if self.use_supabase:
+            try:
+                rows = self._supabase.table("client_share_links").select(
+                    "id,project_id,expires_at,revoked_at,created_at"
+                ).eq("project_id", project_id).order("created_at", desc=True).limit(20).execute().data or []
+            except Exception as exc:
+                if not self._is_missing_table_error(exc):
+                    raise
+                rows = [
+                    {
+                        "id": lk["id"],
+                        "project_id": project_id,
+                        "expires_at": lk["expires_at"],
+                        "revoked_at": lk.get("revoked_at"),
+                        "created_at": lk["created_at"],
+                    }
+                    for lk in ((proj.get("completeness_breakdown") or {}).get("share_links") or [])[:20]
+                ]
+        else:
+            with self._conn() as conn:
+                rows = [dict(r) for r in conn.execute(
+                    "SELECT id, project_id, expires_at, revoked_at, created_at FROM client_share_links WHERE project_id = ? ORDER BY created_at DESC LIMIT 20",
+                    (project_id,),
+                ).fetchall()]
+        now = datetime.now(timezone.utc)
+        for row in rows:
+            expiry = datetime.fromisoformat(row["expires_at"].replace("Z", "+00:00"))
+            row["status"] = "revoked" if row.get("revoked_at") else "expired" if expiry <= now else "active"
+        return rows
+
+    def revoke_client_share_link(self, project_id: str, link_id: str, actor: dict) -> Dict[str, Any]:
+        proj = self.get_project_raw(project_id, actor)
+        now = _utc_now()
+        if self.use_supabase:
+            try:
+                result = self._supabase.table("client_share_links").update({"revoked_at": now}).eq(
+                    "id", link_id
+                ).eq("project_id", project_id).is_("revoked_at", "null").execute()
+                if not result.data:
+                    raise HTTPException(status_code=404, detail="Active client link not found.")
+            except Exception as exc:
+                if not self._is_missing_table_error(exc):
+                    raise
+                breakdown = dict(proj.get("completeness_breakdown") or {})
+                links = list(breakdown.get("share_links") or [])
+                matched = False
+                for lk in links:
+                    if lk.get("id") == link_id and not lk.get("revoked_at"):
+                        lk["revoked_at"] = now
+                        matched = True
+                        break
+                if not matched:
+                    raise HTTPException(status_code=404, detail="Active client link not found.")
+                breakdown["share_links"] = links
+                self._supabase.table("projects").update(
+                    {"completeness_breakdown": breakdown, "updated_at": now}
+                ).eq("id", project_id).execute()
+        else:
+            with self._conn() as conn:
+                cursor = conn.execute(
+                    "UPDATE client_share_links SET revoked_at = ? WHERE id = ? AND project_id = ? AND revoked_at IS NULL",
+                    (now, link_id, project_id),
+                )
+                if cursor.rowcount == 0:
+                    raise HTTPException(status_code=404, detail="Active client link not found.")
+        self.add_activity(project_id, actor, "client_link_revoked", "Revoked a client clarification link")
+        return {"id": link_id, "revoked_at": now, "status": "revoked"}
+
+    def resolve_client_share_link(self, token: str) -> Dict[str, Any]:
+        token_hash = self._share_token_hash(token)
+        if self.use_supabase:
+            try:
+                rows = self._supabase.table("client_share_links").select(
+                    "id,project_id,expires_at,revoked_at"
+                ).eq("token_hash", token_hash).limit(1).execute().data or []
+                row = rows[0] if rows else None
+            except Exception as exc:
+                if not self._is_missing_table_error(exc):
+                    raise
+                pid = verify_clarification_share_token(token)
+                res = self._supabase.table("projects").select("id,completeness_breakdown").eq("id", pid).limit(1).execute()
+                if not res.data:
+                    raise HTTPException(status_code=404, detail="This client link is invalid, expired, or revoked.")
+                links = ((res.data[0].get("completeness_breakdown") or {}).get("share_links") or [])
+                row = next((lk for lk in links if lk.get("token_hash") == token_hash), None)
+                if row is None:
+                    # Also accept valid HMAC tokens issued directly by /analyze or older links
+                    return {"id": pid, "project_id": pid, "expires_at": (datetime.now(timezone.utc) + timedelta(days=30)).isoformat(), "revoked_at": None}
+        else:
+            with self._conn() as conn:
+                found = conn.execute(
+                    "SELECT id, project_id, expires_at, revoked_at FROM client_share_links WHERE token_hash = ?",
+                    (token_hash,),
+                ).fetchone()
+                row = dict(found) if found else None
+        if not row or row.get("revoked_at") or datetime.fromisoformat(
+            row["expires_at"].replace("Z", "+00:00")
+        ) <= datetime.now(timezone.utc):
+            raise HTTPException(status_code=404, detail="This client link is invalid, expired, or revoked.")
+        return row
+
+    def _record_project_decision(
+        self,
+        project_id: str,
+        decision_type: str,
+        subject: str,
+        decision_text: str,
+        actor_name: str = "",
+        actor_email: str = "",
+    ) -> None:
+        row = {
+            "id": _new_uuid(), "project_id": project_id, "decision_type": decision_type,
+            "subject": subject, "decision_text": decision_text,
+            "actor_name": actor_name[:120], "actor_email": actor_email[:200], "created_at": _utc_now(),
+        }
+        if self.use_supabase:
+            try:
+                self._supabase.table("project_decisions").insert(row).execute()
+            except Exception as exc:
+                if not self._is_missing_table_error(exc):
+                    raise
+                res = self._supabase.table("projects").select("completeness_breakdown").eq("id", project_id).limit(1).execute()
+                if res.data:
+                    breakdown = dict(res.data[0].get("completeness_breakdown") or {})
+                    decs = list(breakdown.get("decision_history") or [])
+                    decs.insert(0, row)
+                    breakdown["decision_history"] = decs[:200]
+                    self._supabase.table("projects").update(
+                        {"completeness_breakdown": breakdown, "updated_at": _utc_now()}
+                    ).eq("id", project_id).execute()
+        else:
+            with self._conn() as conn:
+                conn.execute(
+                    """INSERT INTO project_decisions
+                       (id, project_id, decision_type, subject, decision_text, actor_name, actor_email, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    tuple(row[k] for k in ("id", "project_id", "decision_type", "subject", "decision_text", "actor_name", "actor_email", "created_at")),
+                )
+
+    def list_project_decisions(self, project_id: str, actor: dict) -> List[Dict[str, Any]]:
+        proj = self.get_project_raw(project_id, actor)
+        if self.use_supabase:
+            try:
+                return self._supabase.table("project_decisions").select("*").eq(
+                    "project_id", project_id
+                ).order("created_at", desc=True).limit(200).execute().data or []
+            except Exception as exc:
+                if not self._is_missing_table_error(exc):
+                    raise
+                return list((proj.get("completeness_breakdown") or {}).get("decision_history") or [])[:200]
+        with self._conn() as conn:
+            return [dict(r) for r in conn.execute(
+                "SELECT * FROM project_decisions WHERE project_id = ? ORDER BY created_at DESC LIMIT 200",
+                (project_id,),
+            ).fetchall()]
 
     def get_public_clarification_bundle(self, project_id: str) -> Dict[str, Any]:
         """Return ONLY public-safe clarification & requirement-approval data (never raw private emails/internal risks)."""
@@ -1763,6 +2283,15 @@ class BriefRepository:
         }
         now = _utc_now()
         clean_codes = sorted({c.strip().upper() for c in approved_codes if c.strip()})
+        project_detail = self.get_project_detail(project_id, owner_actor)
+        valid_codes = {
+            (item.get("code") or "").strip().upper()
+            for item in project_detail.get("requirements", [])
+            if item.get("classification") in ("confirmed", "unclear") or item.get("status") == "resolved"
+        }
+        invalid_codes = sorted(set(clean_codes) - valid_codes)
+        if invalid_codes:
+            raise HTTPException(status_code=400, detail="Approval contains requirements that are not part of this project.")
         self.update_collaboration_state(
             project_id,
             owner_actor,
@@ -1771,6 +2300,14 @@ class BriefRepository:
                 "approved_by_client_at": now,
                 "client_approval_note": approval_note.strip(),
             },
+        )
+        self._record_project_decision(
+            project_id,
+            "requirements_approved",
+            "Requirement approval",
+            ", ".join(clean_codes) or "No requirements selected",
+            client_name.strip(),
+            client_email.strip(),
         )
         # Mark explicitly approved items as resolved if still open/confirmed
         detail = self.get_project_detail(project_id, owner_actor)
@@ -1803,7 +2340,13 @@ class BriefRepository:
             **self.get_public_clarification_bundle(project_id),
         }
 
-    def submit_public_clarification_answers(self, project_id: str, answers: List[Dict[str, str]]) -> Dict[str, Any]:
+    def submit_public_clarification_answers(
+        self,
+        project_id: str,
+        answers: List[Dict[str, str]],
+        client_name: str = "",
+        client_email: str = "",
+    ) -> Dict[str, Any]:
         bundle = self.get_public_clarification_bundle(project_id)
         q_map = {q["id"]: q for q in bundle["questions"]}
         now = _utc_now()
@@ -1849,6 +2392,16 @@ class BriefRepository:
                         )
                         updated_count += 1
                         answered_pairs.append((q_map[qid], ans))
+
+        for question, answer in answered_pairs:
+            self._record_project_decision(
+                project_id,
+                "question_answered",
+                question.get("question_text") or "Clarification answered",
+                answer,
+                client_name.strip(),
+                client_email.strip(),
+            )
 
         updated_requirements_count = 0
         completeness_score = None
@@ -2163,8 +2716,10 @@ class BriefRepository:
         return {
             "id": str(row["id"]),
             "full_name": row.get("full_name") or "",
+            "username": row.get("username") or "",
             "email": row["email"],
             "email_verified": bool(row.get("email_verified")),
+            "pending_email": row.get("pending_email") or "",
             "created_at": str(row.get("created_at") or ""),
         }
 
@@ -2175,6 +2730,88 @@ class BriefRepository:
         with self._conn() as conn:
             row = conn.execute("SELECT * FROM users WHERE email = ?", (norm_email,)).fetchone()
             return dict(row) if row else None
+
+    def _get_user_by_id_raw(self, user_id: str) -> Optional[Dict[str, Any]]:
+        if self.use_supabase:
+            res = self._supabase.table("users").select("*").eq("id", user_id).limit(1).execute()
+            return res.data[0] if res.data else None
+        with self._conn() as conn:
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+            return dict(row) if row else None
+
+    def update_user_profile(self, user_id: str, full_name: str, username: str, current_password: str) -> Dict[str, Any]:
+        user = self._get_user_by_id_raw(user_id)
+        if not user or not verify_password(current_password, user.get("password_hash") or ""):
+            raise HTTPException(status_code=401, detail="Current password is incorrect.")
+        clean_name = full_name.strip()
+        clean_username = username.strip().lower()
+        if self.use_supabase:
+            matches = self._supabase.table("users").select("id").ilike("username", clean_username).neq("id", user_id).limit(1).execute()
+            duplicate = bool(matches.data)
+        else:
+            with self._conn() as conn:
+                duplicate = bool(conn.execute(
+                    "SELECT 1 FROM users WHERE username = ? COLLATE NOCASE AND id <> ? LIMIT 1",
+                    (clean_username, user_id),
+                ).fetchone())
+        if duplicate:
+            raise HTTPException(status_code=409, detail="That username is already taken.")
+        updated = self._update_user_by_id(user_id, {"full_name": clean_name, "username": clean_username})
+        return {"user": self._public_user_dict(updated), "access_token": create_access_token(user_id, updated["email"], clean_name)}
+
+    def start_user_email_change(self, user_id: str, new_email: str, current_password: str) -> Dict[str, Any]:
+        user = self._get_user_by_id_raw(user_id)
+        if not user or not verify_password(current_password, user.get("password_hash") or ""):
+            raise HTTPException(status_code=401, detail="Current password is incorrect.")
+        norm_email = new_email.strip().lower()
+        if norm_email == str(user.get("email") or "").lower():
+            raise HTTPException(status_code=400, detail="That is already the email on your account.")
+        existing = self._get_user_by_email(norm_email)
+        if existing and str(existing.get("id")) != user_id:
+            raise HTTPException(status_code=409, detail="An account already uses that email address.")
+        code = f"{secrets.randbelow(900000) + 100000}"
+        expires = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()
+        updated = self._update_user_by_id(user_id, {
+            "pending_email": norm_email,
+            "email_change_code_hash": hash_verification_code("email_change", norm_email, code),
+            "email_change_expires_at": expires,
+        })
+        return {"user": self._public_user_dict(updated), "verification_code": code, "expires_in_minutes": 15}
+
+    def confirm_user_email_change(self, user_id: str, code: str) -> Dict[str, Any]:
+        user = self._get_user_by_id_raw(user_id)
+        if not user:
+            raise HTTPException(status_code=404, detail="Account not found.")
+        pending = str(user.get("pending_email") or "")
+        if not pending:
+            raise HTTPException(status_code=400, detail="Request an email change before entering a verification code.")
+        try:
+            expires = datetime.fromisoformat(str(user.get("email_change_expires_at") or "").replace("Z", "+00:00"))
+        except ValueError:
+            expires = datetime.min.replace(tzinfo=timezone.utc)
+        if datetime.now(timezone.utc) > expires:
+            raise HTTPException(status_code=400, detail="Verification code expired. Request the email change again.")
+        clean_code = "".join(ch for ch in code if ch.isdigit())
+        expected = hash_verification_code("email_change", pending, clean_code)
+        if len(clean_code) != 6 or not secrets.compare_digest(str(user.get("email_change_code_hash") or ""), expected):
+            raise HTTPException(status_code=400, detail="Invalid verification code.")
+        collision = self._get_user_by_email(pending)
+        if collision and str(collision.get("id")) != user_id:
+            raise HTTPException(status_code=409, detail="An account already uses that email address.")
+        updated = self._update_user_by_id(user_id, {
+            "email": pending,
+            "pending_email": "",
+            "email_change_code_hash": "",
+            "email_change_expires_at": None if self.use_supabase else "",
+            "email_verified": True if self.use_supabase else 1,
+        })
+        return {"user": self._public_user_dict(updated), "access_token": create_access_token(user_id, pending, updated.get("full_name") or "")}
+
+    def change_user_password(self, user_id: str, current_password: str, new_password: str) -> None:
+        user = self._get_user_by_id_raw(user_id)
+        if not user or not verify_password(current_password, user.get("password_hash") or ""):
+            raise HTTPException(status_code=401, detail="Current password is incorrect.")
+        self._update_user_by_id(user_id, {"password_hash": hash_password(new_password)})
 
     def _update_user_by_id(self, user_id: str, fields: Dict[str, Any]) -> Dict[str, Any]:
         fields["updated_at"] = _utc_now()
@@ -2203,12 +2840,9 @@ class BriefRepository:
                 (user_id, session_id),
             )
 
-    def register_user(self, full_name: str, email: str, password: str) -> Dict[str, Any]:
+    def register_user(self, full_name: str, email: str, password: str, session_id: str = "") -> Dict[str, Any]:
         norm_email = email.strip().lower()
         clean_name = full_name.strip()
-        code = f"{secrets.randbelow(900000) + 100000}"
-        code_hash = hash_verification_code("verify", norm_email, code)
-        expires_at = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()
         now = _utc_now()
         pw_hash = hash_password(password)
 
@@ -2224,8 +2858,9 @@ class BriefRepository:
                 {
                     "full_name": clean_name or existing.get("full_name", ""),
                     "password_hash": pw_hash,
-                    "verification_code_hash": code_hash,
-                    "verification_expires_at": expires_at,
+                    "email_verified": True if self.use_supabase else 1,
+                    "verification_code_hash": "",
+                    "verification_expires_at": None if self.use_supabase else "",
                 },
             )
         else:
@@ -2237,9 +2872,9 @@ class BriefRepository:
                         "full_name": clean_name,
                         "email": norm_email,
                         "password_hash": pw_hash,
-                        "email_verified": False,
-                        "verification_code_hash": code_hash,
-                        "verification_expires_at": expires_at,
+                        "email_verified": True,
+                        "verification_code_hash": "",
+                        "verification_expires_at": None,
                         "created_at": now,
                         "updated_at": now,
                     }
@@ -2251,15 +2886,17 @@ class BriefRepository:
                         """INSERT INTO users
                            (id, full_name, email, password_hash, email_verified, verification_code_hash,
                             verification_expires_at, created_at, updated_at)
-                           VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)""",
-                        (uid, clean_name, norm_email, pw_hash, code_hash, expires_at, now, now),
+                           VALUES (?, ?, ?, ?, 1, '', '', ?, ?)""",
+                        (uid, clean_name, norm_email, pw_hash, now, now),
                     )
                     row = dict(conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone())
 
+        if session_id:
+            self._bind_session_projects_to_user(session_id, str(row["id"]))
+        token = create_access_token(str(row["id"]), row["email"], row.get("full_name") or "")
         return {
             "user": self._public_user_dict(row),
-            "verification_code": code,
-            "expires_in_minutes": 15,
+            "access_token": token,
         }
 
     def resend_verification_code(self, email: str) -> Dict[str, Any]:
@@ -2325,14 +2962,23 @@ class BriefRepository:
         return {"user": self._public_user_dict(updated), "access_token": token}
 
     def authenticate_user(self, email: str, password: str, session_id: str) -> Dict[str, Any]:
+        settings = get_settings()
         norm_email = email.strip().lower()
+        if norm_email == settings.demo_account_email.strip().lower():
+            if password != settings.demo_account_password:
+                raise HTTPException(status_code=401, detail="Invalid email or password.")
+            return self.authenticate_demo_user(session_id)
         ex = self._get_user_by_email(norm_email)
         if not ex or not verify_password(password, ex.get("password_hash") or ""):
             raise HTTPException(status_code=401, detail="Invalid email or password.")
         if not ex.get("email_verified"):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Email not verified. Please enter your 6-digit verification code first.",
+            ex = self._update_user_by_id(
+                str(ex["id"]),
+                {
+                    "email_verified": True if self.use_supabase else 1,
+                    "verification_code_hash": "",
+                    "verification_expires_at": None if self.use_supabase else "",
+                },
             )
         self._bind_session_projects_to_user(session_id, str(ex["id"]))
         token = create_access_token(str(ex["id"]), ex["email"], ex.get("full_name") or "")
@@ -2390,6 +3036,102 @@ class BriefRepository:
         with self._conn() as conn:
             row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
             return self._public_user_dict(dict(row)) if row else None
+
+    def ensure_demo_account(self) -> Dict[str, Any]:
+        settings = get_settings()
+        demo_email = settings.demo_account_email.strip().lower()
+        ex = self._get_user_by_email(demo_email)
+        pw_hash = hash_password(settings.demo_account_password)
+        now = _utc_now()
+        if ex:
+            if not ex.get("email_verified") or not verify_password(settings.demo_account_password, ex.get("password_hash") or ""):
+                ex = self._update_user_by_id(
+                    str(ex["id"]),
+                    {
+                        "full_name": settings.demo_account_name,
+                        "password_hash": pw_hash,
+                        "email_verified": True if self.use_supabase else 1,
+                        "verification_code_hash": "",
+                        "verification_expires_at": None if self.use_supabase else "",
+                    },
+                )
+            return self._public_user_dict(ex)
+
+        uid = _new_uuid()
+        if self.use_supabase:
+            res = self._supabase.table("users").insert(
+                {
+                    "id": uid,
+                    "full_name": settings.demo_account_name,
+                    "email": demo_email,
+                    "password_hash": pw_hash,
+                    "email_verified": True,
+                    "verification_code_hash": "",
+                    "verification_expires_at": None,
+                    "created_at": now,
+                    "updated_at": now,
+                }
+            ).execute()
+            row = res.data[0]
+        else:
+            with self._conn() as conn:
+                conn.execute(
+                    """INSERT INTO users
+                       (id, full_name, email, password_hash, email_verified, verification_code_hash,
+                        verification_expires_at, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, 1, '', '', ?, ?)""",
+                    (uid, settings.demo_account_name, demo_email, pw_hash, now, now),
+                )
+                row = dict(conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone())
+        return self._public_user_dict(row)
+
+    def ensure_demo_projects_seeded(self, demo_user_id: str, force_reset: bool = False) -> List[Dict[str, Any]]:
+        demo_actor = {"user_id": demo_user_id, "session_id": f"judge-demo-{demo_user_id}"}
+        existing = self.list_projects(demo_actor)
+        if existing and not force_reset:
+            return existing
+        if force_reset and existing:
+            for item in existing:
+                if item.get("user_id") == demo_user_id:
+                    if self.use_supabase:
+                        self._supabase.table("projects").delete().eq("id", item["id"]).eq("user_id", demo_user_id).execute()
+                    else:
+                        with self._conn() as conn:
+                            conn.execute("DELETE FROM projects WHERE id = ? AND user_id = ?", (item["id"], demo_user_id))
+
+        from app.services.demo_baseline import build_demo_account_baselines
+
+        seeded: List[Dict[str, Any]] = []
+        for cat, ctx, analysis in build_demo_account_baselines():
+            detail = self.save_full_analysis(
+                analysis=analysis,
+                actor=demo_actor,
+                category=cat,
+                additional_context=ctx,
+                analysis_depth="standard",
+                source_type="text",
+                is_demo=False,
+                model_used="demo-baseline-verified",
+            )
+            seeded.append(detail["project"])
+        return seeded
+
+    def authenticate_demo_user(self, session_id: str = "") -> Dict[str, Any]:
+        del session_id
+        user = self.ensure_demo_account()
+        self.ensure_demo_projects_seeded(str(user["id"]), force_reset=False)
+        token = create_access_token(str(user["id"]), user["email"], user.get("full_name") or "")
+        return {"user": user, "access_token": token, "is_demo_account": True}
+
+    def reset_demo_account_data(self, actor: dict) -> Dict[str, Any]:
+        user = self.ensure_demo_account()
+        if str(actor.get("user_id") or "") != str(user["id"]):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only the Hackathon Judge Demo account can reset demo baseline data.",
+            )
+        seeded = self.ensure_demo_projects_seeded(str(user["id"]), force_reset=True)
+        return {"reset": True, "projects_count": len(seeded)}
 
 
 _repo_instance: Optional[BriefRepository] = None

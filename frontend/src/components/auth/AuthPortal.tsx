@@ -10,14 +10,13 @@ import {
   EyeOff,
   KeyRound,
   LogOut,
-  MailCheck,
-  RefreshCw,
-  ShieldCheck,
+  Sparkles,
   UserCheck,
 } from "lucide-react";
 import { BriefReadyLogo } from "@/components/brand/BriefReadyLogo";
 import { Badge, Button, Card, Input } from "@/components/ui/primitives";
 import { api } from "@/lib/api";
+import { JUDGE_DEMO_CREDENTIALS } from "@/lib/demoScenarios";
 import {
   AuthUser,
   clearAuthSession,
@@ -28,7 +27,7 @@ import {
 } from "@/lib/session";
 import { useBriefStore } from "@/store/useBriefStore";
 
-export type AuthMode = "signin" | "signup" | "verify" | "reset";
+export type AuthMode = "signin" | "signup" | "reset";
 
 export function AuthPortal({ initialMode = "signin" }: { initialMode?: AuthMode }) {
   const router = useRouter();
@@ -119,9 +118,6 @@ export function AuthPortal({ initialMode = "signin" }: { initialMode?: AuthMode 
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Could not sign in.";
       setErrorMsg(msg);
-      if (msg.toLowerCase().includes("not verified")) {
-        setMode("verify");
-      }
       pushToast({ title: "Sign-in failed", description: msg, variant: "error" });
     } finally {
       setLoading(false);
@@ -146,62 +142,20 @@ export function AuthPortal({ initialMode = "signin" }: { initialMode?: AuthMode 
         email: email.trim(),
         password,
       });
-      setInAppCodeNotice(res.verification_code || null);
-      setVerificationCode("");
-      setMode("verify");
-      pushToast({
-        title: "Verification required",
-        description: res.message,
-        variant: "success",
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Could not create account.";
-      setErrorMsg(msg);
-      pushToast({ title: "Sign-up failed", description: msg, variant: "error" });
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleVerifyEmail = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMsg(null);
-    setLoading(true);
-    try {
-      const res = await api.verifyEmail({
-        email: email.trim(),
-        code: verificationCode.trim(),
-      });
-      setAuthSession(res.access_token, res.user);
+      if (res.access_token) {
+        setAuthSession(res.access_token, res.user);
+      }
       setActiveUser(res.user);
-      setInAppCodeNotice(null);
       pushToast({
-        title: "Email verified",
+        title: "Account created",
         description: res.message,
         variant: "success",
       });
       router.push(nextPath);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Verification failed.";
+      const msg = err instanceof Error ? err.message : "Could not create account.";
       setErrorMsg(msg);
-      pushToast({ title: "Verification error", description: msg, variant: "error" });
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleResendCode = async () => {
-    if (!email.trim()) return;
-    setErrorMsg(null);
-    setLoading(true);
-    try {
-      const res = await api.resendVerificationCode(email.trim());
-      setInAppCodeNotice(res.verification_code || null);
-      pushToast({ title: "Code refreshed", description: res.message, variant: "success" });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Could not resend code.";
-      setErrorMsg(msg);
-      pushToast({ title: "Resend failed", description: msg, variant: "error" });
+      pushToast({ title: "Sign-up failed", description: msg, variant: "error" });
     } finally {
       setLoading(false);
     }
@@ -244,6 +198,40 @@ export function AuthPortal({ initialMode = "signin" }: { initialMode?: AuthMode 
     }
   };
 
+  const handleDemoLogin = async () => {
+    setErrorMsg(null);
+    setLoading(true);
+    try {
+      const res = await api.demoLogin();
+      setAuthSession(res.access_token, res.user);
+      setActiveUser(res.user);
+      pushToast({
+        title: "Judge Demo Ready",
+        description: res.message,
+        variant: "success",
+      });
+      router.push(nextPath === "/dashboard" ? "/scenarios" : nextPath);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not sign in to demo account.";
+      setErrorMsg(msg);
+      pushToast({ title: "Demo sign-in failed", description: msg, variant: "error" });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleFillDemoCredentials = () => {
+    setErrorMsg(null);
+    setMode("signin");
+    setEmail(JUDGE_DEMO_CREDENTIALS.email);
+    setPassword(JUDGE_DEMO_CREDENTIALS.password);
+    pushToast({
+      title: "Demo credentials filled",
+      description: "Click Login to sign in with the Judge Demo account.",
+      variant: "default",
+    });
+  };
+
   const handleSignOut = async () => {
     clearAuthSession();
     if (supabase) {
@@ -264,16 +252,12 @@ export function AuthPortal({ initialMode = "signin" }: { initialMode?: AuthMode 
           <h1 className="font-heading font-bold text-3xl text-[#172443] dark:text-white">
             {mode === "signup"
               ? "Create Your Account"
-              : mode === "verify"
-                ? "Verify Your Email"
-                : mode === "reset"
-                  ? "Reset Password"
-                  : "Sign In to BriefReady X"}
+              : mode === "reset"
+                ? "Reset Password"
+                : "Sign In to BriefReady X"}
           </h1>
           <p className="text-sm text-[#555F72] dark:text-[#A1ABC2]">
-            {mode === "verify"
-              ? "Enter the 6-digit verification code to activate your account."
-              : "Protect and sync your project briefs across sessions."}
+            Protect and sync your project briefs across sessions.
           </p>
         </div>
 
@@ -323,7 +307,7 @@ export function AuthPortal({ initialMode = "signin" }: { initialMode?: AuthMode 
                       setMode(tab.id);
                     }}
                     className={`py-2 text-xs font-semibold rounded-lg transition ${
-                      mode === tab.id || (mode === "verify" && tab.id === "signup")
+                      mode === tab.id
                         ? "bg-white dark:bg-[#1D2A4A] shadow-sm text-[#172443] dark:text-white"
                         : "text-[#555F72] dark:text-[#A1ABC2] hover:text-[#172443]"
                     }`}
@@ -339,83 +323,7 @@ export function AuthPortal({ initialMode = "signin" }: { initialMode?: AuthMode 
                 </div>
               )}
 
-              {mode === "verify" ? (
-                <form onSubmit={handleVerifyEmail} className="space-y-4">
-                  <div className="rounded-xl bg-[#EAF0FF] border border-[#C4C5D8] p-3.5 text-xs text-[#172443] space-y-1">
-                    <p className="font-semibold flex items-center gap-1.5">
-                      <MailCheck className="w-4 h-4 text-[#315EF5]" />
-                      Email Verification Pending
-                    </p>
-                    <p className="text-[#555F72]">
-                      Verifying <strong>{email}</strong>
-                    </p>
-                  </div>
-
-                  {inAppCodeNotice && (
-                    <div className="rounded-xl bg-[#E6F7F1] border border-[#20A779] p-3.5 text-xs text-[#003826] flex items-center justify-between gap-2">
-                      <div>
-                        <p className="font-semibold">Your 6-digit verification code:</p>
-                        <p className="font-mono text-base font-bold tracking-widest mt-0.5">
-                          {inAppCodeNotice}
-                        </p>
-                      </div>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => setVerificationCode(inAppCodeNotice)}
-                        className="bg-white border-[#20A779] text-[#006C4C]"
-                      >
-                        Auto-fill
-                      </Button>
-                    </div>
-                  )}
-
-                  <div>
-                    <label htmlFor="verify-otp" className="block text-xs font-semibold text-[#172443] dark:text-white mb-1">
-                      6-Digit Verification Code
-                    </label>
-                    <Input
-                      id="verify-otp"
-                      type="text"
-                      inputMode="numeric"
-                      maxLength={6}
-                      required
-                      value={verificationCode}
-                      onChange={(e) => setVerificationCode(e.target.value.replace(/\D/g, ""))}
-                      placeholder="123456"
-                      className="font-mono tracking-[0.25em] text-center text-base"
-                    />
-                  </div>
-
-                  <Button
-                    type="submit"
-                    disabled={loading || verificationCode.length !== 6}
-                    className="w-full bg-[#315EF5] hover:bg-[#244CE0] text-white"
-                  >
-                    <ShieldCheck className="w-4 h-4" />
-                    {loading ? "Verifying..." : "Verify & Continue"}
-                  </Button>
-
-                  <div className="flex items-center justify-between text-xs pt-1">
-                    <button
-                      type="button"
-                      onClick={handleResendCode}
-                      disabled={loading}
-                      className="inline-flex items-center gap-1 text-[#315EF5] font-semibold hover:underline"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" /> Resend Code
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setMode("signup")}
-                      className="text-[#555F72] hover:text-[#172443]"
-                    >
-                      Change email
-                    </button>
-                  </div>
-                </form>
-              ) : mode === "reset" ? (
+              {mode === "reset" ? (
                 <form onSubmit={handlePasswordReset} className="space-y-3.5">
                   <div>
                     <label htmlFor="reset-email" className="block text-xs font-semibold text-[#172443] dark:text-white mb-1">
@@ -590,7 +498,7 @@ export function AuthPortal({ initialMode = "signin" }: { initialMode?: AuthMode 
                     className="w-full bg-[#315EF5] hover:bg-[#244CE0] text-white"
                   >
                     <KeyRound className="w-4 h-4" />
-                    {loading ? "Creating Account..." : "Sign Up & Send Verification Code"}
+                    {loading ? "Creating Account..." : "Create Account"}
                   </Button>
                 </form>
               ) : (
@@ -643,7 +551,48 @@ export function AuthPortal({ initialMode = "signin" }: { initialMode?: AuthMode 
                 </form>
               )}
 
-
+              {/* Dedicated Hackathon Judge Demo Account */}
+              <div className="pt-4 border-t border-[#E2E6F0] dark:border-[#232F4F] space-y-3">
+                <div className="rounded-xl border border-[#315EF5]/30 bg-[#EAF0FF]/70 dark:bg-[#1D2A4A] p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#172443] dark:text-white">
+                      <Sparkles className="w-3.5 h-3.5 text-[#315EF5] dark:text-[#58C8E8]" />
+                      Hackathon Judge Demo Account
+                    </span>
+                    <Badge variant="blue">Isolated Workspace</Badge>
+                  </div>
+                  <div className="grid grid-cols-1 gap-1 rounded-lg bg-white dark:bg-[#172443] border border-[#E2E6F0] dark:border-[#3A4667] px-3 py-2 text-[11px] font-mono text-[#20283A] dark:text-[#EAF0FF]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#555F72] dark:text-[#A1ABC2]">Email:</span>
+                      <span className="select-all font-semibold">{JUDGE_DEMO_CREDENTIALS.email}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#555F72] dark:text-[#A1ABC2]">Password:</span>
+                      <span className="select-all font-semibold">{JUDGE_DEMO_CREDENTIALS.password}</span>
+                    </div>
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <Button
+                      type="button"
+                      disabled={loading}
+                      onClick={handleDemoLogin}
+                      className="flex-1 bg-[#172443] hover:bg-[#315EF5] text-white"
+                    >
+                      <Sparkles className="w-4 h-4" />
+                      {loading ? "Signing In..." : "Try Demo Account"}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={loading}
+                      onClick={handleFillDemoCredentials}
+                      className="bg-white dark:bg-[#172443]"
+                    >
+                      Fill Form
+                    </Button>
+                  </div>
+                </div>
+              </div>
             </>
           )}
         </Card>

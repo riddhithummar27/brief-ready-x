@@ -1,0 +1,10 @@
+.tmp/
+backend/.venv/
+backend/.env
+backend/data/
+*.db
+frontend/.env.local
+frontend/.next/
+frontend/node_modules/
+node_modules/
+qa_screenshots/

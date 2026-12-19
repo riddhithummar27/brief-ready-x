@@ -1,17 +1,21 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import Link from "next/link";
+import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import {
   AlertCircle,
   FileText,
   Network,
   ScanText,
+  Sparkles,
   Upload,
   X,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { api } from "@/lib/api";
+import { DEMO_SCENARIOS_FALLBACK } from "@/lib/demoScenarios";
 import { useBriefStore } from "@/store/useBriefStore";
 
 const CATEGORIES = [
@@ -117,6 +121,7 @@ export default function NewAnalysisPage() {
 
   const [projectName, setProjectName] = useState("");
   const [category, setCategory] = useState("Web Application");
+  const [selectedTemplateId, setSelectedTemplateId] = useState("");
   const [requestText, setRequestText] = useState("");
   const [additionalContext, setAdditionalContext] = useState("");
   const [analysisDepth, setAnalysisDepth] = useState<"rapid" | "standard" | "deep">("standard");
@@ -125,6 +130,42 @@ export default function NewAnalysisPage() {
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [activeAgentIdx, setActiveAgentIdx] = useState(0);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const { data: templateData } = useQuery({
+    queryKey: ["project-templates"],
+    queryFn: api.listProjectTemplates,
+  });
+  const { data: scenarioData } = useQuery({
+    queryKey: ["demo-scenarios"],
+    queryFn: api.listDemoScenarios,
+  });
+  const scenarios = scenarioData?.scenarios?.length ? scenarioData.scenarios : DEMO_SCENARIOS_FALLBACK;
+  const selectedTemplate = templateData?.templates.find((template) => template.id === selectedTemplateId);
+
+  const applyScenario = (scenarioId: string) => {
+    const match = scenarios.find((s) => s.id === scenarioId);
+    if (!match) return;
+    setProjectName(match.project_name);
+    setCategory(match.category);
+    setRequestText(match.raw_request);
+    setAdditionalContext(match.additional_context);
+    setFile(null);
+    setErrorBanner(null);
+  };
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const scId = new URLSearchParams(window.location.search).get("scenario");
+    if (!scId) return;
+    const match = scenarios.find((s) => s.id === scId);
+    if (match) {
+      setProjectName(match.project_name);
+      setCategory(match.category);
+      setRequestText(match.raw_request);
+      setAdditionalContext(match.additional_context);
+      setFile(null);
+      setErrorBanner(null);
+    }
+  }, [scenarios]);
 
   useEffect(() => {
     if (!isAnalyzing) return;
@@ -189,6 +230,12 @@ export default function NewAnalysisPage() {
       return;
     }
     if (!file) {
+      if (requestText.length > 80_000) {
+        setErrorBanner(
+          "Enter valid details — request text exceeds the 80,000-character maximum limit."
+        );
+        return;
+      }
       if (requestText.trim().length < 15) {
         setErrorBanner(
           "Enter valid details — please paste a client project request (min 15 chars) or upload a Photo, PDF, DOCX, or TXT document."
@@ -239,10 +286,56 @@ export default function NewAnalysisPage() {
               Let&rsquo;s understand what needs to be built.
             </h1>
           </div>
-          <span className="font-mono text-xs text-[#555F72] dark:text-[#A1ABC2] bg-white dark:bg-[#172443] border border-[#E2E6F0] dark:border-[#3A4667] px-3 py-1.5 rounded-lg self-start lg:self-auto">
-            Evidence-Only Live AI Pipeline
-          </span>
+          <div className="flex flex-wrap items-center gap-2 self-start lg:self-auto">
+            <Link
+              href="/scenarios"
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#315EF5] bg-[#EAF0FF] dark:bg-[#23335A] dark:text-[#58C8E8] px-3 py-1.5 rounded-lg hover:bg-[#315EF5] hover:text-white transition"
+            >
+              <Sparkles className="w-3.5 h-3.5" /> Demo Scenarios
+            </Link>
+            <span className="font-mono text-xs text-[#555F72] dark:text-[#A1ABC2] bg-white dark:bg-[#172443] border border-[#E2E6F0] dark:border-[#3A4667] px-3 py-1.5 rounded-lg">
+              Evidence-Only Live AI Pipeline
+            </span>
+          </div>
         </header>
+
+        {/* Quick Judge Demo Scenarios Loader */}
+        <section className="rounded-2xl border border-[#E2E6F0] dark:border-[#232F4F] bg-white dark:bg-[#172443] p-4 flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-[#315EF5]" />
+              <span className="text-xs font-bold text-[#172443] dark:text-white">
+                Load a Realistic Judge Scenario (Runs Real Groq Analysis)
+              </span>
+            </div>
+            <Link href="/scenarios" className="text-xs font-semibold text-[#315EF5] hover:underline">
+              View full details &rarr;
+            </Link>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+            {scenarios.map((sc) => (
+              <button
+                key={sc.id}
+                type="button"
+                onClick={() => applyScenario(sc.id)}
+                className="text-left rounded-xl border border-[#E2E6F0] dark:border-[#3A4667] bg-[#F7F8FA] dark:bg-[#1D2A4A] hover:border-[#315EF5] p-3 transition flex flex-col gap-1"
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="font-mono text-[10px] font-bold text-[#315EF5] dark:text-[#58C8E8]">
+                    SCENARIO {sc.number}
+                  </span>
+                  <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-white dark:bg-[#172443] text-[#555F72] dark:text-[#A1ABC2]">
+                    {sc.difficulty}
+                  </span>
+                </div>
+                <p className="text-xs font-semibold text-[#172443] dark:text-white line-clamp-1">
+                  {sc.title}
+                </p>
+                <span className="text-[11px] font-semibold text-[#315EF5]">Load Scenario &rarr;</span>
+              </button>
+            ))}
+          </div>
+        </section>
 
         {/* Error Notice */}
         {errorBanner && (
@@ -309,6 +402,30 @@ export default function NewAnalysisPage() {
                   ))}
                 </select>
               </label>
+            </div>
+
+            <div className="rounded-xl border border-[#E2E6F0] dark:border-[#3A4667] bg-[#F7F8FA] dark:bg-[#1D2A4A] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-semibold text-[#172443] dark:text-white">Start with a project template</p>
+                  <p className="text-[11px] text-[#798398]">A discovery checklist only; it does not add assumptions to the client brief.</p>
+                </div>
+                <select value={selectedTemplateId} onChange={(e) => {
+                  const id = e.target.value;
+                  setSelectedTemplateId(id);
+                  const template = templateData?.templates.find((item) => item.id === id);
+                  if (template) setCategory(template.category);
+                }} className="rounded-lg border border-[#C4C5D8] dark:border-[#3A4667] bg-white dark:bg-[#172443] px-3 py-2 text-xs text-[#20283A] dark:text-white">
+                  <option value="">Choose a template (optional)</option>
+                  {(templateData?.templates || []).map((template) => <option key={template.id} value={template.id}>{template.name}</option>)}
+                </select>
+              </div>
+              {selectedTemplate && <div className="space-y-2">
+                <p className="text-xs text-[#555F72] dark:text-[#A1ABC2]">{selectedTemplate.description}</p>
+                <ul className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-[11px] text-[#555F72] dark:text-[#A1ABC2]">
+                  {selectedTemplate.clarification_focus.map((focus) => <li key={focus} className="before:content-['•'] before:mr-1.5 before:text-[#315EF5]">{focus}</li>)}
+                </ul>
+              </div>}
             </div>
 
             <div className="flex flex-col gap-1.5">

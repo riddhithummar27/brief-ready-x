@@ -16,6 +16,8 @@ export default function ClientQuestionsPage({ params }: { params: { id: string }
   const [showAdd, setShowAdd] = useState(false);
   const [copied, setCopied] = useState(false);
   const [sharePath, setSharePath] = useState<string | null>(null);
+  const [shareExpiresAt, setShareExpiresAt] = useState<string | null>(null);
+  const [expiresInDays, setExpiresInDays] = useState(30);
   const [regenerating, setRegenerating] = useState(false);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [answers, setAnswers] = useState<Record<string, string>>({});
@@ -28,6 +30,10 @@ export default function ClientQuestionsPage({ params }: { params: { id: string }
   const { data, isLoading } = useQuery({
     queryKey: ["project", params.id],
     queryFn: () => api.getProject(params.id),
+  });
+  const { data: shareLinksData } = useQuery({
+    queryKey: ["client-share-links", params.id],
+    queryFn: () => api.listClientShareLinks(params.id),
   });
 
   const questions = data?.client_questions || [];
@@ -80,8 +86,10 @@ export default function ClientQuestionsPage({ params }: { params: { id: string }
 
   const handleShareLink = async () => {
     try {
-      const res = await api.createClarificationShareLink(params.id);
+      const res = await api.createClarificationShareLink(params.id, expiresInDays);
       setSharePath(res.share_path);
+      setShareExpiresAt(res.expires_at);
+      await queryClient.invalidateQueries({ queryKey: ["client-share-links", params.id] });
       const fullUrl = `${window.location.origin}${res.share_path}`;
       if (navigator.clipboard) {
         await navigator.clipboard.writeText(fullUrl).catch(() => {});
@@ -97,6 +105,17 @@ export default function ClientQuestionsPage({ params }: { params: { id: string }
         description: err instanceof Error ? err.message : "Error",
         variant: "error",
       });
+    }
+  };
+
+  const handleRevokeLink = async (linkId: string) => {
+    try {
+      await api.revokeClientShareLink(params.id, linkId);
+      await queryClient.invalidateQueries({ queryKey: ["client-share-links", params.id] });
+      if (sharePath) setSharePath(null);
+      pushToast({ title: "Client link revoked", description: "The public link can no longer be opened.", variant: "success" });
+    } catch (err) {
+      pushToast({ title: "Could not revoke link", description: err instanceof Error ? err.message : "Error", variant: "error" });
     }
   };
 
@@ -202,6 +221,7 @@ export default function ClientQuestionsPage({ params }: { params: { id: string }
                 Public Client Clarification Link (No Account Needed)
               </p>
               <p className="text-xs font-mono text-ink truncate">{sharePath}</p>
+              {shareExpiresAt && <p className="text-xs text-[#555F72]">Expires {new Date(shareExpiresAt).toLocaleString()}</p>}
             </div>
             <Link href={sharePath} target="_blank">
               <Button size="sm" variant="primary">
@@ -210,6 +230,30 @@ export default function ClientQuestionsPage({ params }: { params: { id: string }
             </Link>
           </Card>
         )}
+
+        <Card className="p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-ink">Client link access</h2>
+              <p className="text-xs text-ink-secondary">Creating a fresh link revokes the previous link.</p>
+            </div>
+            <label className="flex items-center gap-2 text-xs text-ink-secondary">
+              Link lifetime
+              <select value={expiresInDays} onChange={(e) => setExpiresInDays(Number(e.target.value))} className="rounded-lg border border-border bg-surface px-2 py-1.5 text-ink">
+                {[7, 30, 90, 180, 365].map((days) => <option key={days} value={days}>{days} days</option>)}
+              </select>
+            </label>
+          </div>
+          {(shareLinksData?.links || []).map((link) => (
+            <div key={link.id} className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
+              <div className="text-xs text-ink-secondary">
+                <Badge variant={link.status === "active" ? "mint" : "neutral"}>{link.status.toUpperCase()}</Badge>
+                <span className="ml-2">Expires {new Date(link.expires_at).toLocaleString()}</span>
+              </div>
+              {link.status === "active" && <div className="flex gap-2"><Button size="sm" variant="outline" onClick={handleShareLink}><RefreshCw className="h-3.5 w-3.5" /> Renew</Button><Button size="sm" variant="outline" onClick={() => handleRevokeLink(link.id)}><Trash2 className="h-3.5 w-3.5" /> Revoke</Button></div>}
+            </div>
+          ))}
+        </Card>
 
         {showAdd && (
           <Card className="p-5 space-y-3 border-[#315EF5]/40">

@@ -724,7 +724,7 @@ export function FloatingAssistant({ embedded = false }: { embedded?: boolean }) 
   }
 
   return (
-    <div className="fixed bottom-5 right-5 z-50">
+    <div className="fixed bottom-4 right-4 sm:bottom-5 sm:right-5 z-50">
       {chatOpen && hasAuthenticatedSession() ? (
         panelContent
       ) : (
@@ -738,12 +738,12 @@ export function FloatingAssistant({ embedded = false }: { embedded?: boolean }) 
             setChatOpen(true);
           }}
           aria-label="Open BriefReady Assistant"
-          className="group flex items-center gap-2.5 rounded-full bg-[#172443] hover:bg-[#315EF5] text-white pl-4 pr-5 py-3 shadow-glow border border-white/15 transition-all hover:scale-[1.02]"
+          className="group flex items-center gap-2.5 rounded-full bg-[#172443] hover:bg-[#315EF5] text-white p-2 sm:pl-4 sm:pr-5 sm:py-3 shadow-glow border border-white/15 transition-all hover:scale-[1.02]"
         >
-          <span className="w-7 h-7 rounded-full bg-[#315EF5] flex items-center justify-center">
+          <span className="w-9 h-9 sm:w-7 sm:h-7 rounded-full bg-[#315EF5] flex items-center justify-center">
             <Bot className="w-4 h-4" />
           </span>
-          <span className="text-sm font-semibold">BriefReady Assistant</span>
+          <span className="hidden sm:inline text-sm font-semibold">BriefReady Assistant</span>
         </button>
       )}
     </div>

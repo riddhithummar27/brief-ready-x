@@ -17,7 +17,10 @@ from slowapi.util import get_remote_address
 
 from app.core.config import get_settings
 
-limiter = Limiter(key_func=get_remote_address)
+limiter = Limiter(
+    key_func=get_remote_address,
+    default_limits=[f"{get_settings().rate_limit_per_minute}/minute"],
+)
 
 # Patterns commonly used in prompt injection inside untrusted documents
 _INJECTION_PATTERNS = [
@@ -108,6 +111,12 @@ def validate_meaningful_requirement_text(text: str) -> str:
 def wrap_untrusted_document(text: str) -> str:
     """Delimit untrusted client text and neutralize overt control tags before sending to Gemini."""
     sanitized = text
+    sanitized = re.sub(
+        r"<<<\s*/?\s*UNTRUSTED_CLIENT_REQUEST_(?:START|END)\s*>>>",
+        "[REDACTED_UNTRUSTED_BOUNDARY]",
+        sanitized,
+        flags=re.IGNORECASE,
+    )
     for pattern in _INJECTION_PATTERNS:
         sanitized = pattern.sub("[REDACTED_CONTROL_PHRASE]", sanitized)
     return (

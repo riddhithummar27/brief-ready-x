@@ -10,6 +10,7 @@ import {
   HelpCircle,
   PlusCircle,
   Search,
+  Sparkles,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { Button } from "@/components/ui/primitives";
@@ -139,6 +140,13 @@ export default function DashboardPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-auto">
+            <Link
+              href="/scenarios"
+              className="inline-flex items-center justify-center gap-2 px-4 h-10 rounded-lg border border-[#C4C5D8] dark:border-[#3A4667] bg-white dark:bg-[#1D2A4A] text-[#172443] dark:text-white text-sm font-semibold hover:bg-[#EAF0FF] transition-colors duration-150"
+            >
+              <Sparkles className="w-4 h-4 text-[#315EF5]" />
+              <span>Demo Scenarios</span>
+            </Link>
             <Link
               href="/analyze"
               className="inline-flex items-center justify-center gap-2 px-5 h-10 rounded-lg bg-[#315EF5] text-white text-sm font-semibold hover:bg-[#172443] transition-colors duration-150"

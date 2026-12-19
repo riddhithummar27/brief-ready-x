@@ -15,20 +15,17 @@ vi.mock("next/navigation", () => ({
 // Mock API module
 vi.mock("@/lib/api", () => ({
   api: {
-    loadDemoProject: vi.fn().mockResolvedValue({
-      project: { id: "demo-123", name: "NovaCart Demo" },
-    }),
     analyzeProject: vi.fn().mockResolvedValue({
       project: { id: "proj-456", name: "Custom App" },
     }),
     getProject: vi.fn().mockResolvedValue({
       project: {
         id: "demo-123",
-        name: "NovaCart E-Commerce Platform (Live Demo)",
+        name: "Custom E-Commerce Store",
         category: "E-Commerce & SaaS",
         summary: "Mobile-friendly storefront",
         status: "analyzed",
-        is_demo: true,
+        is_demo: false,
         completeness_score: 68,
         completeness_explanation: "Rule-based readiness score",
         completeness_breakdown: {
@@ -227,13 +224,19 @@ vi.mock("@/lib/api", () => ({
       },
     }),
     createQuestion: vi.fn().mockResolvedValue({ question: { id: "q-new" } }),
+    listDemoScenarios: vi.fn().mockResolvedValue({ scenarios: [] }),
+    demoLogin: vi.fn().mockResolvedValue({
+      user: { id: "u-demo", full_name: "Hackathon Judge (Demo)", email: "judge-demo@briefreadyx.app", email_verified: true },
+      access_token: "brx_tok.demo.sig",
+      is_demo_account: true,
+      message: "Signed in to the Hackathon Judge Demo Account.",
+    }),
+    resetDemoData: vi.fn().mockResolvedValue({ reset: true, projects_count: 2, message: "Demo workspace reset." }),
     signup: vi.fn().mockResolvedValue({
-      user: { id: "u-1", full_name: "Alex Rivera", email: "alex@example.com", email_verified: false },
-      requires_verification: true,
-      expires_in_minutes: 15,
-      delivery_mode: "in_app",
-      message: "Enter the 6-digit verification code below.",
-      verification_code: "654321",
+      user: { id: "u-1", full_name: "Alex Rivera", email: "alex@example.com", email_verified: true },
+      access_token: "brx_tok.mock.sig",
+      requires_verification: false,
+      message: "Account created! Welcome to BriefReady X, Alex Rivera.",
     }),
     verifyEmail: vi.fn().mockResolvedValue({
       verified: true,
@@ -249,6 +252,12 @@ vi.mock("@/lib/api", () => ({
     getCurrentUser: vi.fn().mockResolvedValue({
       user: { id: "u-1", full_name: "Alex Rivera", email: "alex@example.com", email_verified: true },
     }),
+    updateAccountProfile: vi.fn().mockResolvedValue({
+      access_token: "brx_tok.mock.sig",
+      user: { id: "u-1", full_name: "Alex Rivera Updated", username: "alex_rivera", email: "alex@example.com", email_verified: true },
+      message: "Profile updated.",
+    }),
+    listProjectTemplates: vi.fn().mockResolvedValue({ templates: [] }),
   },
 }));
 
@@ -260,6 +269,8 @@ import ExportCenterPage from "@/app/projects/[id]/export/page";
 import ImpactPreviewPage from "@/app/projects/[id]/impact/page";
 import PublicClarificationPage from "@/app/clarify/[token]/page";
 import SignUpPage from "@/app/signup/page";
+import LoginPage from "@/app/login/page";
+import SettingsPage from "@/app/settings/page";
 import { FloatingAssistant } from "@/components/chat/FloatingAssistant";
 import { api } from "@/lib/api";
 import { clearAuthSession, setAuthSession } from "@/lib/session";
@@ -280,10 +291,11 @@ describe("BriefReady X Frontend Flows", () => {
     });
   });
 
-  it("renders landing page with Workspace and Analyze links", async () => {
+  it("renders landing page with Sign in, Log in, and Analyze links", async () => {
     renderWithQuery(<LandingPage />);
-    expect(screen.getAllByText(/Clarity Before Complexity/i).length).toBeGreaterThan(0);
-    expect(screen.getByRole("link", { name: /Open Workspace/i })).toHaveAttribute("href", "/dashboard");
+    expect(screen.getByText(/From client request to project brief/i)).toBeInTheDocument();
+    expect(screen.getAllByRole("link", { name: /^Sign up$/i })[0]).toHaveAttribute("href", "/signup");
+    expect(screen.getAllByRole("link", { name: /^Log in$/i })[0]).toHaveAttribute("href", "/login");
     expect(screen.getAllByRole("link", { name: /Analyze a Requirement/i })[0]).toHaveAttribute(
       "href",
       "/analyze"
@@ -380,7 +392,7 @@ describe("BriefReady X Frontend Flows", () => {
       expect(api.updateRequirement).toHaveBeenCalledWith("r1", { status: "resolved" });
     });
 
-    fireEvent.click(screen.getByRole("button", { name: /^Copy$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Client Update/i }));
     expect(navigator.clipboard.writeText).toHaveBeenCalled();
   });
 
@@ -429,7 +441,7 @@ describe("BriefReady X Frontend Flows", () => {
     await waitFor(() => {
       expect(api.submitPublicClarification).toHaveBeenCalledWith("tok-123", [
         { question_id: "q-1", client_answer: "Use Stripe Checkout." },
-      ]);
+      ], { client_name: "", client_email: "" });
       expect(screen.getByRole("button", { name: /Edit Response/i })).toBeInTheDocument();
       expect(screen.getByRole("button", { name: /Thank You/i })).toBeInTheDocument();
     });
@@ -477,14 +489,14 @@ describe("BriefReady X Frontend Flows", () => {
     expect(screen.queryByRole("button", { name: /Analyze Requirements/i })).not.toBeInTheDocument();
   });
 
-  it("handles signup, 6-digit verification, and login flow", async () => {
+  it("handles direct signup and signs the user in without OTP verification", async () => {
     clearAuthSession();
     renderWithQuery(<SignUpPage />);
     fireEvent.change(screen.getByLabelText(/Full Name/i), { target: { value: "Alex Rivera" } });
     fireEvent.change(screen.getByLabelText(/Email Address/i), { target: { value: "alex@example.com" } });
     fireEvent.change(screen.getByLabelText(/^Password$/i), { target: { value: "Password123" } });
     fireEvent.change(screen.getByLabelText(/Confirm Password/i), { target: { value: "Password123" } });
-    fireEvent.click(screen.getByRole("button", { name: /Sign Up & Send Verification Code/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Create Account/i }));
 
     await waitFor(() => {
       expect(api.signup).toHaveBeenCalledWith({
@@ -492,18 +504,41 @@ describe("BriefReady X Frontend Flows", () => {
         email: "alex@example.com",
         password: "Password123",
       });
-      expect(screen.getByText(/654321/)).toBeInTheDocument();
+      expect(pushMock).toHaveBeenCalledWith("/dashboard");
     });
+  });
 
-    fireEvent.change(screen.getByLabelText(/6-Digit Verification Code/i), { target: { value: "654321" } });
-    fireEvent.click(screen.getByRole("button", { name: /Verify & Continue/i }));
+  it("updates the account display name and username from Settings", async () => {
+    renderWithQuery(<SettingsPage />);
+    const displayName = await screen.findByLabelText(/Display name/i);
+    const username = screen.getByLabelText(/Username/i);
+    fireEvent.change(displayName, { target: { value: "Alex Rivera Updated" } });
+    fireEvent.change(username, { target: { value: "alex_rivera" } });
+    fireEvent.change(screen.getByLabelText(/Current password to save profile changes/i), {
+      target: { value: "Password123" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Save profile/i }));
 
     await waitFor(() => {
-      expect(api.verifyEmail).toHaveBeenCalledWith({
-        email: "alex@example.com",
-        code: "654321",
+      expect(api.updateAccountProfile).toHaveBeenCalledWith({
+        full_name: "Alex Rivera Updated",
+        username: "alex_rivera",
+        current_password: "Password123",
       });
-      expect(pushMock).toHaveBeenCalledWith("/dashboard");
+      expect(screen.getByText(/Your profile has been updated/i)).toBeInTheDocument();
+    });
+  });
+
+  it("displays demo account credentials and authenticates with one click", async () => {
+    clearAuthSession();
+    renderWithQuery(<LoginPage />);
+    expect(screen.getByText(/judge-demo@briefreadyx.app/i)).toBeInTheDocument();
+    expect(screen.getByText(/JudgeDemo2026!/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Try Demo Account/i }));
+
+    await waitFor(() => {
+      expect(api.demoLogin).toHaveBeenCalled();
+      expect(pushMock).toHaveBeenCalledWith("/scenarios");
     });
   });
 });
