@@ -22,7 +22,6 @@ import {
   Share2,
   Shield,
   SlidersHorizontal,
-  Sparkles,
   Sun,
   UserCheck,
   X,
@@ -126,12 +125,6 @@ export function AppShell({
       label: "New Analysis",
       icon: FilePlus2,
       match: (p: string) => p.startsWith("/analyze"),
-    },
-    {
-      href: "/scenarios",
-      label: "Demo Scenarios",
-      icon: Sparkles,
-      match: (p: string) => p === "/scenarios",
     },
     {
       href: "/projects",
