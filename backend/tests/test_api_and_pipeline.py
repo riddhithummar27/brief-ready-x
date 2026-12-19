@@ -2071,7 +2071,7 @@ def test_clear_saas_additional_context_and_no_false_opex_contamination():
     assert comp.score >= 75, f"Expected clear SaaS score >= 75, got {comp.score}"
 
 
-def test_judge_demo_account_scenarios_isolation_and_reset(client: TestClient):
+def test_scenarios_and_regular_user_isolation(client: TestClient):
     # 1. All 4 realistic demo scenarios are served cleanly
     sc_res = client.get("/api/demo-scenarios")
     assert sc_res.status_code == 200
@@ -2081,15 +2081,14 @@ def test_judge_demo_account_scenarios_isolation_and_reset(client: TestClient):
     assert "UrbanVibe" in scenarios[0]["raw_request"]
     assert "10,000 students" in scenarios[2]["raw_request"]
 
-    # 2. Create a private real user + project first
+    # 2. Private user creates a project on a shared browser X-Session-Id
     real_signup = client.post(
         "/api/auth/signup",
         headers={"X-Session-Id": "real-private-sess-01"},
         json={"full_name": "Private Founder", "email": "private.founder@briefready.test", "password": "Password123"},
     )
     assert real_signup.status_code == 201
-    real_token = real_signup.json()["access_token"]
-    real_headers = {"Authorization": f"Bearer {real_token}", "X-Session-Id": "shared-browser-sess-01"}
+    real_headers = {"Authorization": f"Bearer {real_signup.json()['access_token']}", "X-Session-Id": "shared-browser-sess-01"}
     priv_proj = client.post(
         "/api/projects",
         headers=real_headers,
@@ -2098,41 +2097,18 @@ def test_judge_demo_account_scenarios_isolation_and_reset(client: TestClient):
     assert priv_proj.status_code == 201
     priv_pid = priv_proj.json()["project"]["id"]
 
-    # 3. Demo login from the SAME browser X-Session-Id works in 1 click & loads baseline projects
-    demo_res = client.post("/api/auth/demo-login", headers={"X-Session-Id": "shared-browser-sess-01"})
-    assert demo_res.status_code == 200, demo_res.text
-    demo_data = demo_res.json()
-    assert demo_data["is_demo_account"] is True
-    assert demo_data["user"]["email"] == "judge-demo@briefreadyx.app"
-    demo_headers = {"Authorization": f"Bearer {demo_data['access_token']}", "X-Session-Id": "shared-browser-sess-01"}
-
-    # 4. Demo user sees baseline projects and NEVER sees private user's project (even on same X-Session-Id)
+    # 3. A second regular user signing up on the SAME browser X-Session-Id cannot see or access the first user's project
+    demo_signup = client.post(
+        "/api/auth/signup",
+        headers={"X-Session-Id": "shared-browser-sess-01"},
+        json={"full_name": "Demo Regular", "email": "demo@briefreadyx.app", "password": "DemoUser123"},
+    )
+    assert demo_signup.status_code == 201
+    demo_headers = {"Authorization": f"Bearer {demo_signup.json()['access_token']}", "X-Session-Id": "shared-browser-sess-01"}
     demo_list = client.get("/api/projects", headers=demo_headers)
     assert demo_list.status_code == 200
-    demo_pids = {p["id"] for p in demo_list.json()["projects"]}
-    assert len(demo_list.json()["projects"]) >= 2
-    assert priv_pid not in demo_pids
+    assert priv_pid not in {p["id"] for p in demo_list.json()["projects"]}
     assert client.get(f"/api/projects/{priv_pid}", headers=demo_headers).status_code == 403
-
-    # 5. Real user CANNOT reset demo workspace (403), and CANNOT access demo projects
-    sample_demo_pid = next(iter(demo_pids))
-    assert client.get(f"/api/projects/{sample_demo_pid}", headers=real_headers).status_code == 403
-    assert client.post("/api/auth/demo-reset", headers=real_headers).status_code == 403
-
-    # 6. Demo user can create an extra project and reset back cleanly without affecting real user's private project
-    extra = client.post(
-        "/api/projects",
-        headers=demo_headers,
-        json={"name": "Temporary Judge Sandbox", "category": "Web Application", "summary": "Judge check"},
-    )
-    assert extra.status_code == 201
-    reset_res = client.post("/api/auth/demo-reset", headers=demo_headers)
-    assert reset_res.status_code == 200
-    assert reset_res.json()["reset"] is True
-    after_reset = client.get("/api/projects", headers=demo_headers).json()["projects"]
-    assert all(p["name"] != "Temporary Judge Sandbox" for p in after_reset)
-    # Real user's private project remains untouched
-    assert client.get(f"/api/projects/{priv_pid}", headers=real_headers).status_code == 200
 
 
 def test_vague_hygiene_and_no_duplicate_email_greeting():

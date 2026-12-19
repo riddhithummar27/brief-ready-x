@@ -10,13 +10,11 @@ import {
   EyeOff,
   KeyRound,
   LogOut,
-  Sparkles,
   UserCheck,
 } from "lucide-react";
 import { BriefReadyLogo } from "@/components/brand/BriefReadyLogo";
 import { Badge, Button, Card, Input } from "@/components/ui/primitives";
 import { api } from "@/lib/api";
-import { JUDGE_DEMO_CREDENTIALS } from "@/lib/demoScenarios";
 import {
   AuthUser,
   clearAuthSession,
@@ -196,40 +194,6 @@ export function AuthPortal({ initialMode = "signin" }: { initialMode?: AuthMode 
     } finally {
       setLoading(false);
     }
-  };
-
-  const handleDemoLogin = async () => {
-    setErrorMsg(null);
-    setLoading(true);
-    try {
-      const res = await api.demoLogin();
-      setAuthSession(res.access_token, res.user);
-      setActiveUser(res.user);
-      pushToast({
-        title: "Judge Demo Ready",
-        description: res.message,
-        variant: "success",
-      });
-      router.push(nextPath === "/dashboard" ? "/scenarios" : nextPath);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Could not sign in to demo account.";
-      setErrorMsg(msg);
-      pushToast({ title: "Demo sign-in failed", description: msg, variant: "error" });
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleFillDemoCredentials = () => {
-    setErrorMsg(null);
-    setMode("signin");
-    setEmail(JUDGE_DEMO_CREDENTIALS.email);
-    setPassword(JUDGE_DEMO_CREDENTIALS.password);
-    pushToast({
-      title: "Demo credentials filled",
-      description: "Click Login to sign in with the Judge Demo account.",
-      variant: "default",
-    });
   };
 
   const handleSignOut = async () => {
@@ -548,51 +512,21 @@ export function AuthPortal({ initialMode = "signin" }: { initialMode?: AuthMode 
                     <KeyRound className="w-4 h-4" />
                     {loading ? "Signing In..." : "Login"}
                   </Button>
+                  <p className="text-[11px] text-center text-[#555F72] dark:text-[#A1ABC2] pt-1">
+                    Demo login:{" "}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEmail("demo@briefreadyx.app");
+                        setPassword("DemoUser123");
+                      }}
+                      className="font-mono font-semibold text-[#315EF5] hover:underline"
+                    >
+                      demo@briefreadyx.app / DemoUser123
+                    </button>
+                  </p>
                 </form>
               )}
-
-              {/* Dedicated Hackathon Judge Demo Account */}
-              <div className="pt-4 border-t border-[#E2E6F0] dark:border-[#232F4F] space-y-3">
-                <div className="rounded-xl border border-[#315EF5]/30 bg-[#EAF0FF]/70 dark:bg-[#1D2A4A] p-3.5 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#172443] dark:text-white">
-                      <Sparkles className="w-3.5 h-3.5 text-[#315EF5] dark:text-[#58C8E8]" />
-                      Hackathon Judge Demo Account
-                    </span>
-                    <Badge variant="blue">Isolated Workspace</Badge>
-                  </div>
-                  <div className="grid grid-cols-1 gap-1 rounded-lg bg-white dark:bg-[#172443] border border-[#E2E6F0] dark:border-[#3A4667] px-3 py-2 text-[11px] font-mono text-[#20283A] dark:text-[#EAF0FF]">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[#555F72] dark:text-[#A1ABC2]">Email:</span>
-                      <span className="select-all font-semibold">{JUDGE_DEMO_CREDENTIALS.email}</span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[#555F72] dark:text-[#A1ABC2]">Password:</span>
-                      <span className="select-all font-semibold">{JUDGE_DEMO_CREDENTIALS.password}</span>
-                    </div>
-                  </div>
-                  <div className="flex flex-col sm:flex-row gap-2">
-                    <Button
-                      type="button"
-                      disabled={loading}
-                      onClick={handleDemoLogin}
-                      className="flex-1 bg-[#172443] hover:bg-[#315EF5] text-white"
-                    >
-                      <Sparkles className="w-4 h-4" />
-                      {loading ? "Signing In..." : "Try Demo Account"}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      disabled={loading}
-                      onClick={handleFillDemoCredentials}
-                      className="bg-white dark:bg-[#172443]"
-                    >
-                      Fill Form
-                    </Button>
-                  </div>
-                </div>
-              </div>
             </>
           )}
         </Card>

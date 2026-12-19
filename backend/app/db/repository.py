@@ -2962,12 +2962,7 @@ class BriefRepository:
         return {"user": self._public_user_dict(updated), "access_token": token}
 
     def authenticate_user(self, email: str, password: str, session_id: str) -> Dict[str, Any]:
-        settings = get_settings()
         norm_email = email.strip().lower()
-        if norm_email == settings.demo_account_email.strip().lower():
-            if password != settings.demo_account_password:
-                raise HTTPException(status_code=401, detail="Invalid email or password.")
-            return self.authenticate_demo_user(session_id)
         ex = self._get_user_by_email(norm_email)
         if not ex or not verify_password(password, ex.get("password_hash") or ""):
             raise HTTPException(status_code=401, detail="Invalid email or password.")
@@ -3036,102 +3031,6 @@ class BriefRepository:
         with self._conn() as conn:
             row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
             return self._public_user_dict(dict(row)) if row else None
-
-    def ensure_demo_account(self) -> Dict[str, Any]:
-        settings = get_settings()
-        demo_email = settings.demo_account_email.strip().lower()
-        ex = self._get_user_by_email(demo_email)
-        pw_hash = hash_password(settings.demo_account_password)
-        now = _utc_now()
-        if ex:
-            if not ex.get("email_verified") or not verify_password(settings.demo_account_password, ex.get("password_hash") or ""):
-                ex = self._update_user_by_id(
-                    str(ex["id"]),
-                    {
-                        "full_name": settings.demo_account_name,
-                        "password_hash": pw_hash,
-                        "email_verified": True if self.use_supabase else 1,
-                        "verification_code_hash": "",
-                        "verification_expires_at": None if self.use_supabase else "",
-                    },
-                )
-            return self._public_user_dict(ex)
-
-        uid = _new_uuid()
-        if self.use_supabase:
-            res = self._supabase.table("users").insert(
-                {
-                    "id": uid,
-                    "full_name": settings.demo_account_name,
-                    "email": demo_email,
-                    "password_hash": pw_hash,
-                    "email_verified": True,
-                    "verification_code_hash": "",
-                    "verification_expires_at": None,
-                    "created_at": now,
-                    "updated_at": now,
-                }
-            ).execute()
-            row = res.data[0]
-        else:
-            with self._conn() as conn:
-                conn.execute(
-                    """INSERT INTO users
-                       (id, full_name, email, password_hash, email_verified, verification_code_hash,
-                        verification_expires_at, created_at, updated_at)
-                       VALUES (?, ?, ?, ?, 1, '', '', ?, ?)""",
-                    (uid, settings.demo_account_name, demo_email, pw_hash, now, now),
-                )
-                row = dict(conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone())
-        return self._public_user_dict(row)
-
-    def ensure_demo_projects_seeded(self, demo_user_id: str, force_reset: bool = False) -> List[Dict[str, Any]]:
-        demo_actor = {"user_id": demo_user_id, "session_id": f"judge-demo-{demo_user_id}"}
-        existing = self.list_projects(demo_actor)
-        if existing and not force_reset:
-            return existing
-        if force_reset and existing:
-            for item in existing:
-                if item.get("user_id") == demo_user_id:
-                    if self.use_supabase:
-                        self._supabase.table("projects").delete().eq("id", item["id"]).eq("user_id", demo_user_id).execute()
-                    else:
-                        with self._conn() as conn:
-                            conn.execute("DELETE FROM projects WHERE id = ? AND user_id = ?", (item["id"], demo_user_id))
-
-        from app.services.demo_baseline import build_demo_account_baselines
-
-        seeded: List[Dict[str, Any]] = []
-        for cat, ctx, analysis in build_demo_account_baselines():
-            detail = self.save_full_analysis(
-                analysis=analysis,
-                actor=demo_actor,
-                category=cat,
-                additional_context=ctx,
-                analysis_depth="standard",
-                source_type="text",
-                is_demo=False,
-                model_used="demo-baseline-verified",
-            )
-            seeded.append(detail["project"])
-        return seeded
-
-    def authenticate_demo_user(self, session_id: str = "") -> Dict[str, Any]:
-        del session_id
-        user = self.ensure_demo_account()
-        self.ensure_demo_projects_seeded(str(user["id"]), force_reset=False)
-        token = create_access_token(str(user["id"]), user["email"], user.get("full_name") or "")
-        return {"user": user, "access_token": token, "is_demo_account": True}
-
-    def reset_demo_account_data(self, actor: dict) -> Dict[str, Any]:
-        user = self.ensure_demo_account()
-        if str(actor.get("user_id") or "") != str(user["id"]):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Only the Hackathon Judge Demo account can reset demo baseline data.",
-            )
-        seeded = self.ensure_demo_projects_seeded(str(user["id"]), force_reset=True)
-        return {"reset": True, "projects_count": len(seeded)}
 
 
 _repo_instance: Optional[BriefRepository] = None

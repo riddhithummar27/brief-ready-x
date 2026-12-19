@@ -225,13 +225,6 @@ vi.mock("@/lib/api", () => ({
     }),
     createQuestion: vi.fn().mockResolvedValue({ question: { id: "q-new" } }),
     listDemoScenarios: vi.fn().mockResolvedValue({ scenarios: [] }),
-    demoLogin: vi.fn().mockResolvedValue({
-      user: { id: "u-demo", full_name: "Hackathon Judge (Demo)", email: "judge-demo@briefreadyx.app", email_verified: true },
-      access_token: "brx_tok.demo.sig",
-      is_demo_account: true,
-      message: "Signed in to the Hackathon Judge Demo Account.",
-    }),
-    resetDemoData: vi.fn().mockResolvedValue({ reset: true, projects_count: 2, message: "Demo workspace reset." }),
     signup: vi.fn().mockResolvedValue({
       user: { id: "u-1", full_name: "Alex Rivera", email: "alex@example.com", email_verified: true },
       access_token: "brx_tok.mock.sig",
@@ -529,16 +522,11 @@ describe("BriefReady X Frontend Flows", () => {
     });
   });
 
-  it("displays demo account credentials and authenticates with one click", async () => {
+  it("displays clean regular demo credentials on login page that fill the login form", async () => {
     clearAuthSession();
     renderWithQuery(<LoginPage />);
-    expect(screen.getByText(/judge-demo@briefreadyx.app/i)).toBeInTheDocument();
-    expect(screen.getByText(/JudgeDemo2026!/i)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Try Demo Account/i }));
-
-    await waitFor(() => {
-      expect(api.demoLogin).toHaveBeenCalled();
-      expect(pushMock).toHaveBeenCalledWith("/scenarios");
-    });
+    fireEvent.click(screen.getByRole("button", { name: /demo@briefreadyx\.app \/ DemoUser123/i }));
+    expect(screen.getByLabelText(/Email Address/i)).toHaveValue("demo@briefreadyx.app");
+    expect(screen.getByLabelText(/^Password$/i)).toHaveValue("DemoUser123");
   });
 });

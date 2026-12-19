@@ -146,21 +146,6 @@ export const api = {
   listDemoScenarios: () =>
     request<{ scenarios: import("@/types/brief").DemoScenario[] }>("/api/demo-scenarios"),
 
-  demoLogin: () =>
-    request<{
-      user: AuthUser;
-      access_token: string;
-      is_demo_account: boolean;
-      message: string;
-    }>("/api/auth/demo-login", {
-      method: "POST",
-    }),
-
-  resetDemoData: () =>
-    request<{ reset: boolean; projects_count: number; message: string }>("/api/auth/demo-reset", {
-      method: "POST",
-    }),
-
   listClientShareLinks: (projectId: string) =>
     request<{ links: ClientShareLinkRecord[] }>(`/api/projects/${projectId}/questions/share-links`),
 

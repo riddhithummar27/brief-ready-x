@@ -11,15 +11,13 @@ import {
   Layers,
   Loader2,
   Mail,
-  RotateCcw,
   ScanText,
   Sparkles,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { Badge, Button, Card } from "@/components/ui/primitives";
 import { api } from "@/lib/api";
-import { DEMO_SCENARIOS_FALLBACK, JUDGE_DEMO_CREDENTIALS } from "@/lib/demoScenarios";
-import { getStoredAuthUser } from "@/lib/session";
+import { DEMO_SCENARIOS_FALLBACK } from "@/lib/demoScenarios";
 import { useBriefStore } from "@/store/useBriefStore";
 import type { DemoScenario } from "@/types/brief";
 
@@ -34,10 +32,6 @@ export default function DemoScenariosPage() {
   const queryClient = useQueryClient();
   const { setActiveProjectId, pushToast } = useBriefStore();
   const [runningId, setRunningId] = useState<string | null>(null);
-  const [resetting, setResetting] = useState(false);
-
-  const authUser = getStoredAuthUser();
-  const isDemoUser = authUser?.email?.toLowerCase() === JUDGE_DEMO_CREDENTIALS.email;
 
   const { data } = useQuery({
     queryKey: ["demo-scenarios"],
@@ -80,44 +74,12 @@ export default function DemoScenariosPage() {
     }
   };
 
-  const handleResetDemo = async () => {
-    setResetting(true);
-    try {
-      const res = await api.resetDemoData();
-      await queryClient.invalidateQueries({ queryKey: ["projects"] });
-      pushToast({
-        title: "Demo Workspace Reset",
-        description: res.message,
-        variant: "success",
-      });
-    } catch (err) {
-      pushToast({
-        title: "Reset failed",
-        description: err instanceof Error ? err.message : "Could not reset demo projects.",
-        variant: "error",
-      });
-    } finally {
-      setResetting(false);
-    }
-  };
-
   return (
     <AppShell
-      title="Judge Demo Scenarios"
-      subtitle="Run live Groq X-Ray analyses across 4 curated real-world test cases"
+      title="Test Scenarios"
+      subtitle="Run live Groq X-Ray analyses across 4 realistic project scenarios"
       actions={
         <div className="flex flex-wrap items-center gap-2">
-          {isDemoUser && (
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={resetting}
-              onClick={handleResetDemo}
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              {resetting ? "Resetting..." : "Reset Demo Data"}
-            </Button>
-          )}
           <Link href="/projects">
             <Button size="sm" variant="outline">
               Stored Projects <ArrowRight className="w-3.5 h-3.5" />
@@ -131,7 +93,6 @@ export default function DemoScenariosPage() {
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <Badge variant="blue">Live Groq Pipeline</Badge>
-              {isDemoUser && <Badge variant="mint">Hackathon Judge Demo Account</Badge>}
             </div>
             <h2 className="font-headline font-bold text-xl text-[#172443] dark:text-white">
               Test All Three Round 3 Improvements Live

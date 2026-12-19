@@ -1,11 +1,5 @@
 import type { DemoScenario } from "@/types/brief";
 
-export const JUDGE_DEMO_CREDENTIALS = {
-  email: "judge-demo@briefreadyx.app",
-  password: "JudgeDemo2026!",
-  label: "Hackathon Judge Demo Account",
-} as const;
-
 export const DEMO_SCENARIOS_FALLBACK: DemoScenario[] = [
   {
     id: "scenario-1-ecommerce",

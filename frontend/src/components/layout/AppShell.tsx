@@ -3,7 +3,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import {
   Bot,
   FilePlus2,
@@ -18,7 +18,6 @@ import {
   Mail,
   Menu,
   Moon,
-  RotateCcw,
   Settings,
   Share2,
   Shield,
@@ -30,7 +29,6 @@ import {
 } from "lucide-react";
 import { BriefReadyLogo } from "@/components/brand/BriefReadyLogo";
 import { api } from "@/lib/api";
-import { JUDGE_DEMO_CREDENTIALS } from "@/lib/demoScenarios";
 import {
   AuthUser,
   clearAuthSession,
@@ -55,14 +53,12 @@ export function AppShell({
   actions?: React.ReactNode;
 }) {
   const router = useRouter();
-  const queryClient = useQueryClient();
   const routerRef = useRef(router);
   routerRef.current = router;
   const pathname = usePathname();
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const [isAuthed, setIsAuthed] = useState(false);
-  const [resettingDemo, setResettingDemo] = useState(false);
   useEffect(() => {
     let active = true;
     const redirect = () => {
@@ -262,9 +258,7 @@ export function AppShell({
                 {authUser.full_name || authUser.email}
               </p>
               <p className="text-[10px] text-[#555F72] dark:text-[#A1ABC2] truncate">
-                {authUser.email?.toLowerCase() === JUDGE_DEMO_CREDENTIALS.email
-                  ? "Judge Demo Workspace"
-                  : "Verified Account"}
+                Verified Account
               </p>
             </div>
             <button
@@ -294,27 +288,6 @@ export function AppShell({
               Sign Up
             </Link>
           </div>
-        )}
-        {authUser?.email?.toLowerCase() === JUDGE_DEMO_CREDENTIALS.email && (
-          <button
-            type="button"
-            disabled={resettingDemo}
-            onClick={async () => {
-              setResettingDemo(true);
-              try {
-                await api.resetDemoData();
-                await queryClient.invalidateQueries({ queryKey: ["projects"] });
-                onNavigate?.();
-                router.push("/scenarios");
-              } finally {
-                setResettingDemo(false);
-              }
-            }}
-            className="w-full h-8 rounded-lg border border-[#315EF5]/35 bg-[#EAF0FF] dark:bg-[#23335A] text-[#172443] dark:text-white text-xs font-semibold flex items-center justify-center gap-1.5 hover:bg-[#315EF5] hover:text-white transition"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            {resettingDemo ? "Resetting Demo..." : "Reset Demo Data"}
-          </button>
         )}
         <button
           type="button"
