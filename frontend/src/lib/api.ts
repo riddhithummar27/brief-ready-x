@@ -1,4 +1,4 @@
-import { AuthUser, getAuthHeader, getOrCreateSessionId } from "./session";
+import { AuthUser, clearAuthSession, getAuthHeader, getOrCreateSessionId, getSupabaseClient } from "./session";
 import type {
   BriefSection,
   BriefVersionRecord,
@@ -15,6 +15,10 @@ import type {
   RequirementRecord,
   RiskRecord,
   ScopeChangeAlert,
+  ClientShareLinkRecord,
+  ProjectDecisionRecord,
+  ProjectTemplate,
+  ScopeBaseline,
 } from "@/types/brief";
 
 function resolveApiUrl(path: string): string {
@@ -58,15 +62,43 @@ async function buildHeaders(isFormData = false): Promise<Record<string, string>>
   return headers;
 }
 
-async function request<T>(path: string, init: RequestInit = {}, isFormData = false): Promise<T> {
+async function fetchWithAuthRecovery(
+  path: string,
+  init: RequestInit = {},
+  isFormData = false
+): Promise<Response> {
   const headers = await buildHeaders(isFormData);
-  const res = await fetch(resolveApiUrl(path), {
+  let res = await fetch(resolveApiUrl(path), {
     ...init,
     headers: {
       ...headers,
       ...(init.headers as Record<string, string> | undefined),
     },
   });
+  if (res.status === 401 && headers.Authorization) {
+    clearAuthSession();
+    try {
+      await getSupabaseClient()?.auth.signOut();
+    } catch {
+      /* ignore signOut error */
+    }
+    if (!path.startsWith("/api/auth/")) {
+      const retryHeaders = await buildHeaders(isFormData);
+      delete retryHeaders.Authorization;
+      res = await fetch(resolveApiUrl(path), {
+        ...init,
+        headers: {
+          ...retryHeaders,
+          ...(init.headers as Record<string, string> | undefined),
+        },
+      });
+    }
+  }
+  return res;
+}
+
+async function request<T>(path: string, init: RequestInit = {}, isFormData = false): Promise<T> {
+  const res = await fetchWithAuthRecovery(path, init, isFormData);
   if (!res.ok) {
     let msg = `Request failed (${res.status})`;
     const text = await res.text();
@@ -107,9 +139,34 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  loadDemoProject: () => request<ProjectDetail>("/api/demo/load", { method: "POST" }),
-
   getProject: (projectId: string) => request<ProjectDetail>(`/api/projects/${projectId}`),
+
+  listProjectTemplates: () => request<{ templates: ProjectTemplate[] }>("/api/project-templates"),
+
+  listDemoScenarios: () =>
+    request<{ scenarios: import("@/types/brief").DemoScenario[] }>("/api/demo-scenarios"),
+
+  listClientShareLinks: (projectId: string) =>
+    request<{ links: ClientShareLinkRecord[] }>(`/api/projects/${projectId}/questions/share-links`),
+
+  revokeClientShareLink: (projectId: string, linkId: string) =>
+    request<{ link: { id: string; revoked_at: string; status: string } }>(
+      `/api/projects/${projectId}/questions/share-links/${linkId}`, { method: "DELETE" }
+    ),
+
+  listProjectDecisions: (projectId: string) =>
+    request<{ decisions: ProjectDecisionRecord[] }>(`/api/projects/${projectId}/decisions`),
+
+  compareVersions: (projectId: string, baseVersionId: string, targetVersionId: string) =>
+    request<{
+      scope_summary: string;
+      base_version: { id: string; version_number: number; change_summary: string };
+      target_version: { id: string; version_number: number; change_summary: string };
+      added: RequirementRecord[];
+      removed: RequirementRecord[];
+      changed: Array<{ code: string; title: string; changes: Record<string, { before: unknown; after: unknown }> }>;
+      section_changes: Array<{ id: string; title: string; change: "added" | "removed" | "updated" }>;
+    }>(`/api/projects/${projectId}/versions/compare?base_version_id=${encodeURIComponent(baseVersionId)}&target_version_id=${encodeURIComponent(targetVersionId)}`),
 
   updateProject: (projectId: string, body: { name?: string; status?: string }) =>
     request<{ project: ProjectSummary }>(`/api/projects/${projectId}`, {
@@ -213,10 +270,13 @@ export const api = {
   deleteQuestion: (questionId: string) =>
     request<void>(`/api/questions/${questionId}`, { method: "DELETE" }),
 
-  createClarificationShareLink: (projectId: string) =>
-    request<{ share_token: string; share_path: string }>(`/api/projects/${projectId}/questions/share-link`, {
-      method: "POST",
-    }),
+  createClarificationShareLink: (projectId: string, expiresInDays = 30) =>
+    request<{ id: string; share_token: string; share_path: string; expires_at: string }>(
+      `/api/projects/${projectId}/questions/share-link`, {
+        method: "POST",
+        body: JSON.stringify({ expires_in_days: expiresInDays }),
+      }
+    ),
 
   getPublicClarification: (token: string) =>
     request<{
@@ -231,7 +291,8 @@ export const api = {
 
   submitPublicClarification: (
     token: string,
-    answers: Array<{ question_id: string; client_answer: string }>
+    answers: Array<{ question_id: string; client_answer: string }>,
+    client?: { client_name?: string; client_email?: string }
   ) =>
     request<{
       updated_count: number;
@@ -248,7 +309,7 @@ export const api = {
       approved_by_client_at?: string | null;
     }>(`/api/public/clarify/${token}/submit`, {
       method: "POST",
-      body: JSON.stringify({ answers }),
+      body: JSON.stringify({ answers, ...client }),
     }),
 
   approvePublicRequirements: (
@@ -302,6 +363,7 @@ export const api = {
   composeClarificationEmail: (
     projectId: string,
     body: {
+      idempotency_key?: string;
       client_email: string;
       client_name?: string;
       mode?: "initial" | "followup";
@@ -328,11 +390,13 @@ export const api = {
   sendClarificationEmail: (
     projectId: string,
     body: {
+      idempotency_key?: string;
       client_email: string;
       client_name?: string;
       subject?: string;
       body_text?: string;
       body_html?: string;
+      share_url?: string;
       mode?: "initial" | "followup";
       reminder_hours?: number;
       auto_followup_enabled?: boolean;
@@ -355,8 +419,9 @@ export const api = {
       message: string;
       share_url: string;
       subject: string;
-      body_text: string;
+      body_text?: string;
       collaboration: CollaborationState;
+      duplicate_prevented?: boolean;
     }>(`/api/projects/${projectId}/collaboration/send-email`, {
       method: "POST",
       body: JSON.stringify(body),
@@ -482,7 +547,8 @@ export const api = {
   signup: (body: { full_name: string; email: string; password: string }) =>
     request<{
       user: AuthUser;
-      requires_verification: boolean;
+      access_token?: string;
+      requires_verification?: boolean;
       expires_in_minutes: number;
       delivery_mode: "email" | "in_app";
       message: string;
@@ -549,6 +615,33 @@ export const api = {
 
   getCurrentUser: () => request<{ user: AuthUser }>("/api/auth/me"),
 
+  updateAccountProfile: (body: { full_name: string; username: string; current_password: string }) =>
+    request<{ user: AuthUser; access_token: string; message: string }>("/api/auth/profile", {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+
+  startAccountEmailChange: (body: { new_email: string; current_password: string }) =>
+    request<{
+      user: AuthUser;
+      delivery_mode: "email" | "in_app";
+      expires_in_minutes: number;
+      verification_code?: string | null;
+      message: string;
+    }>("/api/auth/change-email", { method: "POST", body: JSON.stringify(body) }),
+
+  confirmAccountEmailChange: (code: string) =>
+    request<{ user: AuthUser; access_token: string; message: string }>("/api/auth/confirm-email-change", {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    }),
+
+  changeAccountPassword: (body: { current_password: string; new_password: string }) =>
+    request<{ changed: boolean; message: string }>("/api/auth/change-password", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
   listNotifications: () => request<{ notifications: NotificationRecord[] }>("/api/notifications"),
 
   exportBrief: async (
@@ -557,10 +650,8 @@ export const api = {
     includeOriginalRequest = true,
     reportType: "brief" | "clarification" | "checklist" | "risk" = "brief"
   ): Promise<{ blob: Blob; filename: string; textPreview?: string }> => {
-    const headers = await buildHeaders(false);
-    const res = await fetch(resolveApiUrl(`/api/projects/${projectId}/export`), {
+    const res = await fetchWithAuthRecovery(`/api/projects/${projectId}/export`, {
       method: "POST",
-      headers,
       body: JSON.stringify({
         format,
         include_original_request: includeOriginalRequest,
@@ -582,12 +673,32 @@ export const api = {
     return { blob, filename, textPreview };
   },
 
+  exportIssues: async (
+    projectId: string,
+    provider: "jira" | "linear" | "github"
+  ): Promise<{ blob: Blob; filename: string }> => {
+    const res = await fetchWithAuthRecovery(`/api/projects/${projectId}/issue-export/${provider}`);
+    if (!res.ok) {
+      let message = `Issue export failed (${res.status})`;
+      try { message = (await res.json()).detail || message; } catch { /* keep fallback */ }
+      throw new ApiError(message, res.status);
+    }
+    const match = /filename="?([^";]+)"?/i.exec(res.headers.get("Content-Disposition") || "");
+    return { blob: await res.blob(), filename: match?.[1] || `briefready-${provider}-issues` };
+  },
+
   getProjectBlueprint: (projectId: string) =>
     request<{
       project_id: string;
       blueprint: ProjectBlueprint | null;
       needs_generation: boolean;
     }>(`/api/projects/${projectId}/blueprint`),
+
+  freezeProjectScope: (projectId: string) =>
+    request<{ project_id: string; baseline: ScopeBaseline }>(
+      `/api/projects/${projectId}/scope-baselines`,
+      { method: "POST", body: JSON.stringify({}) }
+    ),
 
   generateProjectBlueprint: (
     projectId: string,
@@ -601,14 +712,18 @@ export const api = {
       }
     ),
 
+  updateProjectBlueprint: (projectId: string, blueprint: ProjectBlueprint) =>
+    request<{ project_id: string; blueprint: ProjectBlueprint }>(
+      `/api/projects/${projectId}/blueprint`,
+      { method: "PUT", body: JSON.stringify({ blueprint }) }
+    ),
+
   exportBlueprintReport: async (
     projectId: string,
     format: "pdf" | "markdown" | "json"
   ): Promise<{ blob: Blob; filename: string }> => {
-    const headers = await buildHeaders(false);
-    const res = await fetch(resolveApiUrl(`/api/projects/${projectId}/blueprint/export`), {
+    const res = await fetchWithAuthRecovery(`/api/projects/${projectId}/blueprint/export`, {
       method: "POST",
-      headers,
       body: JSON.stringify({ format }),
     });
     if (!res.ok) {

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import {
   AlertCircle,
@@ -117,6 +118,7 @@ export default function NewAnalysisPage() {
 
   const [projectName, setProjectName] = useState("");
   const [category, setCategory] = useState("Web Application");
+  const [selectedTemplateId, setSelectedTemplateId] = useState("");
   const [requestText, setRequestText] = useState("");
   const [additionalContext, setAdditionalContext] = useState("");
   const [analysisDepth, setAnalysisDepth] = useState<"rapid" | "standard" | "deep">("standard");
@@ -125,6 +127,11 @@ export default function NewAnalysisPage() {
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [activeAgentIdx, setActiveAgentIdx] = useState(0);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const { data: templateData } = useQuery({
+    queryKey: ["project-templates"],
+    queryFn: api.listProjectTemplates,
+  });
+  const selectedTemplate = templateData?.templates.find((template) => template.id === selectedTemplateId);
 
   useEffect(() => {
     if (!isAnalyzing) return;
@@ -189,6 +196,12 @@ export default function NewAnalysisPage() {
       return;
     }
     if (!file) {
+      if (requestText.length > 80_000) {
+        setErrorBanner(
+          "Enter valid details — request text exceeds the 80,000-character maximum limit."
+        );
+        return;
+      }
       if (requestText.trim().length < 15) {
         setErrorBanner(
           "Enter valid details — please paste a client project request (min 15 chars) or upload a Photo, PDF, DOCX, or TXT document."
@@ -309,6 +322,30 @@ export default function NewAnalysisPage() {
                   ))}
                 </select>
               </label>
+            </div>
+
+            <div className="rounded-xl border border-[#E2E6F0] dark:border-[#3A4667] bg-[#F7F8FA] dark:bg-[#1D2A4A] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-semibold text-[#172443] dark:text-white">Start with a project template</p>
+                  <p className="text-[11px] text-[#798398]">A discovery checklist only; it does not add assumptions to the client brief.</p>
+                </div>
+                <select value={selectedTemplateId} onChange={(e) => {
+                  const id = e.target.value;
+                  setSelectedTemplateId(id);
+                  const template = templateData?.templates.find((item) => item.id === id);
+                  if (template) setCategory(template.category);
+                }} className="rounded-lg border border-[#C4C5D8] dark:border-[#3A4667] bg-white dark:bg-[#172443] px-3 py-2 text-xs text-[#20283A] dark:text-white">
+                  <option value="">Choose a template (optional)</option>
+                  {(templateData?.templates || []).map((template) => <option key={template.id} value={template.id}>{template.name}</option>)}
+                </select>
+              </div>
+              {selectedTemplate && <div className="space-y-2">
+                <p className="text-xs text-[#555F72] dark:text-[#A1ABC2]">{selectedTemplate.description}</p>
+                <ul className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-[11px] text-[#555F72] dark:text-[#A1ABC2]">
+                  {selectedTemplate.clarification_focus.map((focus) => <li key={focus} className="before:content-['•'] before:mr-1.5 before:text-[#315EF5]">{focus}</li>)}
+                </ul>
+              </div>}
             </div>
 
             <div className="flex flex-col gap-1.5">

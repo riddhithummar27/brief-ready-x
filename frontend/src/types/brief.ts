@@ -1,4 +1,4 @@
-export type RequirementClassification = "confirmed" | "unclear" | "missing" | "contradictory";
+export type RequirementClassification = "confirmed" | "unclear" | "missing" | "assumption" | "contradictory";
 export type PriorityLevel = "critical" | "high" | "medium" | "low";
 export type RequirementStatus = "open" | "resolved" | "needs_review" | "archived";
 export type DeliverableCategory =
@@ -151,6 +151,47 @@ export interface BriefVersionRecord {
   created_at: string;
 }
 
+export interface ProjectTemplate {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  clarification_focus: string[];
+}
+
+export interface DemoScenario {
+  id: string;
+  number: number;
+  title: string;
+  project_name: string;
+  category: string;
+  difficulty: "Beginner" | "Intermediate" | "Advanced";
+  summary: string;
+  testing_purpose: string[];
+  raw_request: string;
+  additional_context: string;
+}
+
+export interface ClientShareLinkRecord {
+  id: string;
+  project_id: string;
+  expires_at: string;
+  revoked_at: string | null;
+  created_at: string;
+  status: "active" | "expired" | "revoked";
+}
+
+export interface ProjectDecisionRecord {
+  id: string;
+  project_id: string;
+  decision_type: "question_answered" | "requirements_approved" | string;
+  subject: string;
+  decision_text: string;
+  actor_name: string;
+  actor_email: string;
+  created_at: string;
+}
+
 export interface AnalyzeEmailDeliveryResult {
   sent: boolean;
   delivery_status: string;
@@ -216,6 +257,16 @@ export interface CollaborationState {
   approved_requirement_codes: string[];
   approved_by_client_at?: string | null;
   client_approval_note?: string;
+  scope_baselines?: ScopeBaseline[];
+}
+
+export interface ScopeBaseline {
+  id: string;
+  version: number;
+  frozen_at: string;
+  frozen_by: string;
+  requirement_codes: string[];
+  requirements: Array<{ code: string; title: string; description: string }>;
 }
 
 export interface PublicRequirementReviewItem {
@@ -312,6 +363,7 @@ export interface RoadmapTask {
   estimated_hours: number;
   priority: PriorityLevel;
   acceptance_criteria: string;
+  status?: "todo" | "in_progress" | "complete";
 }
 
 export interface DevelopmentModule {

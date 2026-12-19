@@ -16,6 +16,7 @@ import {
   GitBranch,
   HelpCircle,
   Layers,
+  LockKeyhole,
   Mail,
   Plus,
   Search,
@@ -43,7 +44,7 @@ import type {
   RequirementRecord,
 } from "@/types/brief";
 
-type WorkspaceTab = "overview" | "confirmed" | "unclear" | "missing" | "contradictory" | "council";
+type WorkspaceTab = "overview" | "confirmed" | "unclear" | "missing" | "assumption" | "contradictory" | "council";
 
 interface HighlightSpan {
   start: number;
@@ -157,6 +158,7 @@ export function AnalysisWorkspace({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState<Partial<RequirementRecord>>({});
   const [showAddForm, setShowAddForm] = useState(false);
+  const [isFreezingScope, setIsFreezingScope] = useState(false);
   const [newReq, setNewReq] = useState({
     title: "",
     description: "",
@@ -174,7 +176,7 @@ export function AnalysisWorkspace({
     },
   });
 
-  const requirements = data?.requirements || [];
+  const requirements = useMemo(() => data?.requirements || [], [data?.requirements]);
 
   const counts = useMemo(
     () => ({
@@ -182,6 +184,7 @@ export function AnalysisWorkspace({
       confirmed: requirements.filter((r) => r.classification === "confirmed").length,
       unclear: requirements.filter((r) => r.classification === "unclear").length,
       missing: requirements.filter((r) => r.classification === "missing").length,
+      assumption: requirements.filter((r) => r.classification === "assumption").length,
       contradictory: requirements.filter((r) => r.classification === "contradictory").length,
     }),
     [requirements]
@@ -293,16 +296,52 @@ export function AnalysisWorkspace({
     }
   };
 
-  const handleCopySummary = () => {
+  const handleCopySummary = async () => {
     if (!data) return;
+    const approved = new Set(data.collaboration?.approved_requirement_codes || []);
+    const approvedItems = requirements.filter((r) => approved.has(r.code));
+    const confirmedItems = requirements.filter((r) => r.classification === "confirmed");
+    const openItems = requirements.filter((r) => r.classification !== "confirmed" && r.status !== "resolved");
+    const topRisks = [...risks].sort((a, b) => {
+      const weight: Record<string, number> = { critical: 4, high: 3, medium: 2, low: 1 };
+      return (weight[b.severity] || 0) - (weight[a.severity] || 0);
+    }).slice(0, 3);
+    const nextStep = client_questions.find((q) => q.status !== "answered" && q.status !== "dismissed");
     const text = [
-      `# ${data.project.name}`,
-      data.project.summary,
+      `${data.project.name} — Project Update`,
+      data.project.summary || "Project analysis and scope status.",
+      `Readiness: ${data.project.completeness_score}% complete`,
+      `Client-approved scope: ${approvedItems.length} requirement(s)`,
+      `Confirmed in request: ${confirmedItems.length} requirement(s)`,
+      `Open decisions: ${openItems.length}`,
       "",
-      ...requirements.map((r) => `- [${r.code}] (${r.classification.toUpperCase()}) ${r.title}: ${r.description}`),
+      ...(openItems.length ? ["Needs client confirmation:", ...openItems.slice(0, 5).map((r) => `- ${r.title}${r.clarification ? ` — ${r.clarification}` : ""}`), ""] : ["No unresolved requirement decisions remain.", ""]),
+      ...(topRisks.length ? ["Current risks:", ...topRisks.map((risk) => `- ${risk.name} (${risk.severity}) — ${risk.recommended_action}`), ""] : []),
+      ...(nextStep ? [`Next step: ${nextStep.question_text}`] : ["Next step: Confirm the approved scope and schedule kickoff."]),
     ].join("\n");
-    navigator.clipboard.writeText(text);
-    pushToast({ title: "Copied brief overview to clipboard", variant: "success" });
+    try {
+      await navigator.clipboard.writeText(text);
+      pushToast({ title: "Client update copied", description: "Ready to paste into email or a project chat.", variant: "success" });
+    } catch {
+      pushToast({ title: "Could not copy client update", description: "Allow clipboard access and try again.", variant: "error" });
+    }
+  };
+
+  const handleFreezeScope = async () => {
+    setIsFreezingScope(true);
+    try {
+      const result = await api.freezeProjectScope(projectId);
+      await queryClient.invalidateQueries({ queryKey: ["project", projectId] });
+      pushToast({
+        title: `Scope baseline v${result.baseline.version} saved`,
+        description: `${result.baseline.requirements.length} client-approved requirements captured. New scope alerts will reference this baseline.`,
+        variant: "success",
+      });
+    } catch (err) {
+      pushToast({ title: "Could not freeze scope", description: err instanceof Error ? err.message : "Please try again.", variant: "error" });
+    } finally {
+      setIsFreezingScope(false);
+    }
   };
 
   const handleDownloadQuestionsPdf = async () => {
@@ -330,7 +369,7 @@ export function AnalysisWorkspace({
 
   if (isLoading) {
     return (
-      <AppShell title="Loading Workspace...">
+      <AppShell projectId={projectId} title="Loading Workspace...">
         <Card className="p-10 text-center text-sm text-ink-secondary">
           Hydrating evidence-grounded project workspace...
         </Card>
@@ -340,7 +379,7 @@ export function AnalysisWorkspace({
 
   if (error || !data) {
     return (
-      <AppShell title="Workspace Not Found">
+      <AppShell projectId={projectId} title="Workspace Not Found">
         <Card className="p-10 text-center space-y-3">
           <p className="text-sm text-[#C94848]">
             {error instanceof Error ? error.message : "Unable to load project."}
@@ -357,17 +396,19 @@ export function AnalysisWorkspace({
   const unresolvedCount = requirements.filter(
     (r) => r.classification !== "confirmed" && r.status !== "resolved"
   ).length;
+  const approvedCodes = data.collaboration?.approved_requirement_codes || [];
+  const latestScopeBaseline = data.collaboration?.scope_baselines?.slice(-1)[0];
 
   return (
     <AppShell
       projectId={project.id}
       projectName={project.name}
       title={project.name}
-      subtitle={`${project.category} • ${project.is_demo ? "LIVE DEMO WORKSPACE" : "ANALYZED PROJECT"}`}
+      subtitle={`${project.category} • ANALYZED PROJECT`}
       actions={
         <div className="flex items-center gap-2">
           <Button size="sm" variant="outline" onClick={handleCopySummary}>
-            <Copy className="w-3.5 h-3.5" /> Copy
+            <Copy className="w-3.5 h-3.5" /> Client Update
           </Button>
           <Button size="sm" variant="outline" onClick={handleDownloadQuestionsPdf}>
             <HelpCircle className="w-3.5 h-3.5 text-[#315EF5]" /> Questions PDF
@@ -404,6 +445,23 @@ export function AnalysisWorkspace({
       }
     >
       <div className="space-y-4">
+        <Card className="flex flex-wrap items-center justify-between gap-3 border-[#315EF5]/20 bg-white p-4">
+          <div className="flex min-w-0 items-start gap-3">
+            <div className="mt-0.5 rounded-lg bg-[#EAF0FF] p-2 text-[#315EF5]"><LockKeyhole className="h-4 w-4" /></div>
+            <div>
+              <h2 className="text-sm font-semibold text-ink">Scope baseline</h2>
+              <p className="mt-0.5 text-xs text-ink-secondary">
+                {latestScopeBaseline
+                  ? `Version ${latestScopeBaseline.version} · ${latestScopeBaseline.requirements.length} approved requirements · frozen ${new Date(latestScopeBaseline.frozen_at).toLocaleDateString()}`
+                  : `${approvedCodes.length} client-approved requirement(s) ready to capture as the agreed starting scope.`}
+              </p>
+            </div>
+          </div>
+          <Button size="sm" variant="outline" onClick={handleFreezeScope} disabled={isFreezingScope || approvedCodes.length === 0}>
+            <LockKeyhole className="h-3.5 w-3.5" />
+            {isFreezingScope ? "Saving…" : latestScopeBaseline ? "Save new baseline" : "Freeze approved scope"}
+          </Button>
+        </Card>
         {/* Three-Column Analysis Workspace */}
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
           {/* LEFT COLUMN: Original Client Request with Clickable Highlighted Quotes */}
@@ -444,6 +502,7 @@ export function AnalysisWorkspace({
                   { id: "confirmed", label: `Confirmed (${counts.confirmed})` },
                   { id: "unclear", label: `Unclear (${counts.unclear})` },
                   { id: "missing", label: `Missing (${counts.missing})` },
+                  { id: "assumption", label: `Assumptions (${counts.assumption})` },
                   { id: "contradictory", label: `Contradictions (${counts.contradictory})` },
                   { id: "council", label: `Agent Council (${data.agent_council?.length || 6})` },
                 ] as const
@@ -533,6 +592,7 @@ export function AnalysisWorkspace({
                       <option value="confirmed">Confirmed</option>
                       <option value="unclear">Unclear</option>
                       <option value="missing">Missing</option>
+                      <option value="assumption">Assumption</option>
                       <option value="contradictory">Contradictory</option>
                     </select>
                     <select
@@ -709,6 +769,7 @@ export function AnalysisWorkspace({
                                   <option value="confirmed">Confirmed</option>
                                   <option value="unclear">Unclear</option>
                                   <option value="missing">Missing</option>
+                                      <option value="assumption">Assumption</option>
                                   <option value="contradictory">Contradictory</option>
                                 </select>
                                 <select

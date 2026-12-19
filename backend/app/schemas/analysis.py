@@ -13,6 +13,7 @@ class RequirementClassification(str, Enum):
     CONFIRMED = "confirmed"
     UNCLEAR = "unclear"
     MISSING = "missing"
+    ASSUMPTION = "assumption"
     CONTRADICTORY = "contradictory"
 
 
@@ -116,6 +117,7 @@ class RequirementsBucket(BaseModel):
     confirmed: List[RequirementItem] = Field(default_factory=list)
     unclear: List[RequirementItem] = Field(default_factory=list)
     missing: List[RequirementItem] = Field(default_factory=list)
+    assumption: List[RequirementItem] = Field(default_factory=list)
     contradictory: List[RequirementItem] = Field(default_factory=list)
 
 
@@ -433,6 +435,12 @@ class PublicClarificationAnswer(BaseModel):
 
 class PublicClarificationSubmitRequest(BaseModel):
     answers: List[PublicClarificationAnswer] = Field(..., min_length=1)
+    client_name: str = Field(default="", max_length=120)
+    client_email: str = Field(default="", max_length=200)
+
+
+class ProjectShareLinkCreateRequest(BaseModel):
+    expires_in_days: int = Field(default=30, ge=1, le=365)
 
 
 class RiskUpdateRequest(BaseModel):
@@ -458,6 +466,7 @@ class CollaborationEmailComposeRequest(BaseModel):
 
 
 class CollaborationEmailSendRequest(BaseModel):
+    idempotency_key: str = Field(default="", min_length=0, max_length=80, pattern=r"^[A-Za-z0-9._:-]*$")
     client_email: str = Field(..., min_length=5, max_length=200)
     client_name: str = Field(default="", max_length=120)
     subject: Optional[str] = Field(default=None, max_length=250)
@@ -467,6 +476,7 @@ class CollaborationEmailSendRequest(BaseModel):
     reminder_hours: int = Field(default=48, ge=1, le=720)
     auto_followup_enabled: bool = True
     portal_base_url: str = Field(default="http://localhost:3000", max_length=300)
+    share_url: Optional[str] = Field(default=None, max_length=1000)
     custom_note: str = Field(default="", max_length=2000)
     smtp_override: Optional[SmtpConfigOverride] = None
 
@@ -535,6 +545,7 @@ class RoadmapTask(BaseModel):
     estimated_hours: int = Field(default=8, ge=1, le=500)
     priority: PriorityLevel = PriorityLevel.MEDIUM
     acceptance_criteria: str = ""
+    status: str = Field(default="todo", pattern="^(todo|in_progress|complete)$")
 
 
 class DevelopmentModule(BaseModel):
@@ -618,6 +629,10 @@ class BlueprintGenerateRequest(BaseModel):
     preferred_stack: str = Field(default="", max_length=300)
     team_size: int = Field(default=3, ge=1, le=25)
     focus_notes: str = Field(default="", max_length=1000)
+
+
+class BlueprintUpdateRequest(BaseModel):
+    blueprint: ProjectBlueprint
 
 
 class BlueprintExportRequest(BaseModel):

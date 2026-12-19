@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import logging
 import re
-import smtplib
-from email.message import EmailMessage
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field, field_validator
@@ -13,6 +11,7 @@ from pydantic import BaseModel, Field, field_validator
 from app.core.config import get_settings
 from app.core.security import get_actor_context, limiter
 from app.db.repository import BriefRepository, get_repository
+from app.services.collaboration_service import send_smtp_email
 
 logger = logging.getLogger("briefready.auth")
 
@@ -102,21 +101,45 @@ class ResetPasswordRequest(BaseModel):
         return v
 
 
+class ProfileUpdateRequest(BaseModel):
+    full_name: str = Field(..., min_length=2, max_length=120)
+    username: str = Field(..., min_length=3, max_length=24, pattern=r"^[A-Za-z0-9_]+$")
+    current_password: str = Field(..., min_length=1, max_length=128)
+
+
+class EmailChangeRequest(BaseModel):
+    new_email: str = Field(..., min_length=5, max_length=200)
+    current_password: str = Field(..., min_length=1, max_length=128)
+
+    @field_validator("new_email")
+    @classmethod
+    def check_email(cls, v: str) -> str:
+        return _validate_email(v)
+
+
+class EmailChangeConfirmRequest(BaseModel):
+    code: str = Field(..., min_length=6, max_length=12)
+
+
+class PasswordChangeRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=8, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def check_password_strength(cls, v: str) -> str:
+        if not any(c.isdigit() for c in v) or not any(c.isalpha() for c in v):
+            raise ValueError("Password must be at least 8 characters and include letters and a number.")
+        return v
+
+
 def _try_send_otp_email(to_email: str, subject: str, body_text: str) -> bool:
     settings = get_settings()
     if not settings.is_smtp_configured:
         return False
     try:
-        msg = EmailMessage()
-        msg["Subject"] = subject
-        msg["From"] = settings.smtp_from
-        msg["To"] = to_email
-        msg.set_content(body_text)
-        with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=10) as server:
-            server.starttls()
-            server.login(settings.smtp_user, settings.smtp_pass)
-            server.send_message(msg)
-        return True
+        result = send_smtp_email(to_email=to_email, subject=subject, body_text=body_text)
+        return bool(result.get("sent"))
     except Exception as exc:
         logger.warning("SMTP email delivery failed (falling back to in-app code): %s", exc)
         return False
@@ -130,28 +153,13 @@ async def signup(
     actor: dict = Depends(get_actor_context),
     repo: BriefRepository = Depends(get_repository),
 ):
-    del actor
-    reg = repo.register_user(body.full_name, body.email, body.password)
-    code = reg["verification_code"]
-    emailed = _try_send_otp_email(
-        body.email,
-        "Verify your BriefReady X account",
-        f"Your BriefReady X verification code is: {code}\n\nThis code expires in {reg['expires_in_minutes']} minutes.",
-    )
-    resp = {
+    reg = repo.register_user(body.full_name, body.email, body.password, actor["session_id"])
+    return {
         "user": reg["user"],
-        "requires_verification": True,
-        "expires_in_minutes": reg["expires_in_minutes"],
-        "delivery_mode": "email" if emailed else "in_app",
-        "message": (
-            f"Verification code sent to {body.email}."
-            if emailed
-            else f"Enter the 6-digit verification code below to activate {body.email}."
-        ),
+        "access_token": reg["access_token"],
+        "requires_verification": False,
+        "message": f"Account created! Welcome to BriefReady X, {reg['user'].get('full_name') or body.email}.",
     }
-    if not emailed:
-        resp["verification_code"] = code
-    return resp
 
 
 @router.post("/verify-email")
@@ -279,3 +287,72 @@ async def get_current_user(
             }
         }
     return {"user": user}
+
+
+@router.patch("/profile")
+async def update_profile(
+    body: ProfileUpdateRequest,
+    actor: dict = Depends(get_actor_context),
+    repo: BriefRepository = Depends(get_repository),
+):
+    user_id = actor.get("user_id")
+    if not user_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Sign in to update account settings.")
+    result = repo.update_user_profile(str(user_id), body.full_name, body.username, body.current_password)
+    return {**result, "message": "Profile updated."}
+
+
+@router.post("/change-email")
+@limiter.limit("5/minute")
+async def start_email_change(
+    request: Request,
+    body: EmailChangeRequest,
+    actor: dict = Depends(get_actor_context),
+    repo: BriefRepository = Depends(get_repository),
+):
+    user_id = actor.get("user_id")
+    if not user_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Sign in to update account settings.")
+    result = repo.start_user_email_change(str(user_id), body.new_email, body.current_password)
+    sent = _try_send_otp_email(
+        body.new_email,
+        "Verify your new BriefReady X email",
+        f"Your email-change verification code is: {result['verification_code']}\n\nThis code expires in {result['expires_in_minutes']} minutes. If you did not request this, ignore this email.",
+    )
+    return {
+        "user": result["user"],
+        "delivery_mode": "email" if sent else "in_app",
+        "expires_in_minutes": result["expires_in_minutes"],
+        "verification_code": None if sent else result["verification_code"],
+        "message": f"Verification code sent to {body.new_email}." if sent else "Email delivery is not configured; enter the in-app verification code to finish the change.",
+    }
+
+
+@router.post("/confirm-email-change")
+@limiter.limit("10/minute")
+async def confirm_email_change(
+    request: Request,
+    body: EmailChangeConfirmRequest,
+    actor: dict = Depends(get_actor_context),
+    repo: BriefRepository = Depends(get_repository),
+):
+    user_id = actor.get("user_id")
+    if not user_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Sign in to update account settings.")
+    result = repo.confirm_user_email_change(str(user_id), body.code)
+    return {**result, "message": "Email address verified and updated."}
+
+
+@router.post("/change-password")
+@limiter.limit("5/minute")
+async def change_password(
+    request: Request,
+    body: PasswordChangeRequest,
+    actor: dict = Depends(get_actor_context),
+    repo: BriefRepository = Depends(get_repository),
+):
+    user_id = actor.get("user_id")
+    if not user_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Sign in to update account settings.")
+    repo.change_user_password(str(user_id), body.current_password, body.new_password)
+    return {"changed": True, "message": "Password changed successfully."}

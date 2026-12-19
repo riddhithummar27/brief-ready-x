@@ -6,35 +6,21 @@ import { WebGLErrorBoundary, useWebGLSupport } from "./WebGLGuard";
 
 function Hero3DFallback() {
   return (
-    <div className="w-full h-[500px] flex items-center justify-center p-4">
-      <div className="relative w-full max-w-md rounded-xl bg-white border border-[#E2E6F0] shadow-soft p-6 flex flex-col gap-3">
-        <div className="flex items-center justify-between border-b border-[#E2E6F0] pb-2">
-          <span className="font-mono text-[10px] font-semibold text-[#798398]">
-            CLIENT REQUEST • RAW TEXT
-          </span>
-          <span className="font-mono text-[10px] font-semibold text-[#E45D68]">SCANNED</span>
-        </div>
-        <p className="text-xs font-bold text-[#172443]">Subject: New E-Commerce Platform</p>
-        <p className="text-xs leading-relaxed text-[#20283A]">
-          Hi team, we need a{" "}
-          <span className="px-1 rounded bg-[#FFEDEC] text-[#AA3240] font-semibold">modern website</span>{" "}
-          <span className="px-1 rounded bg-[#FFEDEC] text-[#AA3240] font-semibold">
-            similar to Amazon
-          </span>
-          . Users should log in, use a{" "}
-          <span className="px-1 rounded bg-[#FFEDEC] text-[#AA3240] font-semibold">
-            simple payment system
-          </span>
-          , and track orders.
-        </p>
-        <p className="text-xs leading-relaxed text-[#20283A]">
-          Only admins can view reports, though every registered user can download reports. We need
-          the launch ready{" "}
-          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#E45D68] text-white font-bold">
-            ASAP ?
-          </span>
-        </p>
-        <div className="h-1 w-full rounded bg-[#58C8E8]" />
+    <div className="br-document-fallback" aria-label="Example client brief with confirmed, unclear and conflicting findings">
+      <div className="br-document-paper">
+        <small>FROM: CLIENT@COMPANY.COM</small>
+        <h3>Subject: New E-Commerce Platform</h3>
+        <p>Incoming client email · Unstructured requirement brief</p>
+        <hr />
+        <p>Hi team, we need a modern website that feels <mark className="unclear">similar to Amazon</mark> where customers browse and buy products.</p>
+        <p>Users should <mark className="confirmed">log in</mark>, check out with a <mark className="unclear">payment system</mark>, and track orders.</p>
+        <p><mark className="conflict">Only administrators</mark> can access reports, though <mark className="conflict">every registered user</mark> should download reports.</p>
+        <p>We want the platform launched <mark className="unclear">ASAP!</mark></p>
+        <hr />
+        <small>X-RAY RESULT · FINDINGS MAPPED</small>
+        <div className="br-document-callout unclear">? &nbsp; Amazon · Exact v1 scope?</div>
+        <div className="br-document-callout confirmed">✓ &nbsp; Login · Explicitly requested</div>
+        <div className="br-document-callout conflict">! &nbsp; Conflict · Report access</div>
       </div>
     </div>
   );
@@ -63,7 +49,7 @@ function drawRoundedRect(
 
 interface TextSegment {
   text: string;
-  flagged?: boolean;
+  finding?: "unclear" | "conflict" | "confirmed";
 }
 
 const CANVAS_W = 1140;
@@ -75,7 +61,7 @@ const PARAGRAPH_LINES: Array<{ y: number; size?: number; segments: TextSegment[]
     size: 31,
     segments: [
       { text: "Hi team, we need a " },
-      { text: "modern website", flagged: true },
+      { text: "modern website", finding: "unclear" },
       { text: " that feels" },
     ],
   },
@@ -83,7 +69,7 @@ const PARAGRAPH_LINES: Array<{ y: number; size?: number; segments: TextSegment[]
     y: 360,
     size: 31,
     segments: [
-      { text: "similar to Amazon", flagged: true },
+      { text: "similar to Amazon", finding: "unclear" },
       { text: " where customers browse and" },
     ],
   },
@@ -96,15 +82,17 @@ const PARAGRAPH_LINES: Array<{ y: number; size?: number; segments: TextSegment[]
     y: 515,
     size: 31,
     segments: [
-      { text: "Users should log in, check out with a " },
-      { text: "simple", flagged: true },
+      { text: "Users should " },
+      { text: "log in", finding: "confirmed" },
+      { text: ", check out with a " },
+      { text: "simple", finding: "unclear" },
     ],
   },
   {
     y: 575,
     size: 31,
     segments: [
-      { text: "payment system", flagged: true },
+      { text: "payment system", finding: "unclear" },
       { text: ", and track orders in real time." },
     ],
   },
@@ -113,14 +101,14 @@ const PARAGRAPH_LINES: Array<{ y: number; size?: number; segments: TextSegment[]
     size: 31,
     segments: [
       { text: "Please make the whole flow " },
-      { text: "fast & user-friendly.", flagged: true },
+      { text: "fast & user-friendly.", finding: "unclear" },
     ],
   },
   {
     y: 730,
     size: 31,
     segments: [
-      { text: "Only administrators", flagged: true },
+      { text: "Only administrators", finding: "conflict" },
       { text: " can access analytics reports," },
     ],
   },
@@ -129,7 +117,7 @@ const PARAGRAPH_LINES: Array<{ y: number; size?: number; segments: TextSegment[]
     size: 31,
     segments: [
       { text: "though " },
-      { text: "every registered user", flagged: true },
+      { text: "every registered user", finding: "conflict" },
       { text: " should download reports." },
     ],
   },
@@ -138,7 +126,7 @@ const PARAGRAPH_LINES: Array<{ y: number; size?: number; segments: TextSegment[]
     size: 31,
     segments: [
       { text: "We want the full platform built and launched " },
-      { text: "ASAP!", flagged: true },
+      { text: "ASAP!", finding: "unclear" },
     ],
   },
   {
@@ -159,7 +147,7 @@ function createDocumentTexture(highlighted: boolean, maxAnisotropy: number): THR
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
     // Crisp top header accent bar
-    ctx.fillStyle = highlighted ? "#E45D68" : "#172443";
+    ctx.fillStyle = highlighted ? "#315EF5" : "#172443";
     ctx.fillRect(0, 0, canvas.width, 12);
 
     // Subtle paper margin rule
@@ -172,9 +160,9 @@ function createDocumentTexture(highlighted: boolean, maxAnisotropy: number): THR
     ctx.font = "600 20px monospace";
     ctx.fillText("FROM: CLIENT@COMPANY.COM", 82, 98);
 
-    ctx.fillStyle = highlighted ? "#AA3240" : "#555F72";
+    ctx.fillStyle = highlighted ? "#3156C4" : "#555F72";
     ctx.font = "700 19px monospace";
-    ctx.fillText(highlighted ? "STATUS: AMBIGUITIES DETECTED" : "STATUS: RAW REQUEST", 698, 98);
+    ctx.fillText(highlighted ? "STATUS: FINDINGS MAPPED" : "STATUS: RAW REQUEST", 698, 98);
 
     // Document Title
     ctx.fillStyle = "#172443";
@@ -198,20 +186,20 @@ function createDocumentTexture(highlighted: boolean, maxAnisotropy: number): THR
       const fontSize = line.size || 31;
 
       line.segments.forEach((seg) => {
-        const useRed = highlighted && seg.flagged;
-        ctx.font = `${useRed ? "700" : "400"} ${fontSize}px Inter, system-ui, sans-serif`;
+        const finding = highlighted ? seg.finding : undefined;
+        ctx.font = `${finding ? "700" : "400"} ${fontSize}px Inter, system-ui, sans-serif`;
         const metrics = ctx.measureText(seg.text);
         const w = metrics.width;
 
-        if (useRed) {
+        if (finding) {
           drawRoundedRect(ctx, cursorX - 6, line.y - fontSize - 2, w + 12, fontSize + 12, 8);
-          ctx.fillStyle = "#FFEDEC";
+          ctx.fillStyle = finding === "confirmed" ? "#E6F7F1" : finding === "unclear" ? "#FFF5E5" : "#FFEDEC";
           ctx.fill();
-          ctx.strokeStyle = "#E45D68";
+          ctx.strokeStyle = finding === "confirmed" ? "#27B889" : finding === "unclear" ? "#E6A23C" : "#E45D68";
           ctx.lineWidth = 2;
           ctx.stroke();
 
-          ctx.fillStyle = "#AA3240";
+          ctx.fillStyle = finding === "confirmed" ? "#006C4C" : finding === "unclear" ? "#845400" : "#AA3240";
           ctx.fillText(seg.text, cursorX, line.y);
         } else {
           ctx.fillStyle = "#20283A";
@@ -230,11 +218,11 @@ function createDocumentTexture(highlighted: boolean, maxAnisotropy: number): THR
     ctx.lineTo(CANVAS_W - 82, 1055);
     ctx.stroke();
 
-    ctx.fillStyle = highlighted ? "#AA3240" : "#798398";
+    ctx.fillStyle = highlighted ? "#3156C4" : "#798398";
     ctx.font = "600 22px monospace";
     ctx.fillText(
       highlighted
-        ? "X-RAY RESULT: 6 VAGUE / CONFLICTING PHRASES FLAGGED (?)"
+        ? "X-RAY RESULT: CONFIRMED, UNCLEAR & CONFLICTING"
         : "READY FOR BRIEFREADY X REQUIREMENT SCAN...",
       82,
       1112
@@ -252,7 +240,8 @@ function createDocumentTexture(highlighted: boolean, maxAnisotropy: number): THR
   return tex;
 }
 
-function createPopupBadgeTexture(label: string, questionHint: string, maxAnisotropy: number): THREE.CanvasTexture {
+function createPopupBadgeTexture(label: string, questionHint: string, maxAnisotropy: number, kind: "unclear" | "conflict" | "confirmed"): THREE.CanvasTexture {
+  const palette = kind === "confirmed" ? ["#27B889", "#006C4C"] : kind === "unclear" ? ["#E6A23C", "#845400"] : ["#E45D68", "#AA3240"];
   const canvas = document.createElement("canvas");
   canvas.width = 460;
   canvas.height = 128;
@@ -268,24 +257,24 @@ function createPopupBadgeTexture(label: string, questionHint: string, maxAnisotr
     drawRoundedRect(ctx, 6, 8, 440, 102, 24);
     ctx.fillStyle = "#FFFFFF";
     ctx.fill();
-    ctx.strokeStyle = "#E45D68";
+    ctx.strokeStyle = palette[0];
     ctx.lineWidth = 4;
     ctx.stroke();
 
     ctx.beginPath();
     ctx.arc(58, 59, 30, 0, Math.PI * 2);
-    ctx.fillStyle = "#E45D68";
+    ctx.fillStyle = palette[0];
     ctx.fill();
 
     ctx.fillStyle = "#FFFFFF";
     ctx.font = "800 36px Inter, system-ui, sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText("?", 58, 61);
+    ctx.fillText(kind === "confirmed" ? "✓" : kind === "conflict" ? "!" : "?", 58, 61);
 
     ctx.textAlign = "left";
     ctx.textBaseline = "alphabetic";
-    ctx.fillStyle = "#AA3240";
+    ctx.fillStyle = palette[1];
     ctx.font = "800 27px Inter, system-ui, sans-serif";
     ctx.fillText(label, 104, 52);
 
@@ -333,7 +322,7 @@ function Hero3DCanvasInner() {
     const height = canvas.clientHeight || 500;
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 100);
-    camera.position.set(0, 0.02, 5.05);
+    camera.position.set(0, 0.02, Math.max(5.05, 4.75 / (width / height)));
 
     const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
     renderer.setSize(width, height, false);
@@ -373,6 +362,9 @@ function Hero3DCanvasInner() {
     const backSheet = new THREE.Mesh(backGeo, backMat);
     backSheet.position.set(0.08, -0.08, -0.12);
     docGroup.add(backSheet);
+    const secondSheet = new THREE.Mesh(backGeo, backMat);
+    secondSheet.position.set(0.16, -0.16, -0.23);
+    docGroup.add(secondSheet);
 
     // Dual-texture ShaderMaterial face revealing red highlights as laser beam scans down
     const rawTexture = createDocumentTexture(false, maxAniso);
@@ -419,6 +411,7 @@ function Hero3DCanvasInner() {
     // Pop-up "?" Callouts anchored directly over the scanned phrases on the page
     const popupSpecs = [
       {
+        kind: "unclear" as const,
         label: "ASAP ?",
         hint: "Target launch date?",
         x: 0.52,
@@ -428,7 +421,8 @@ function Hero3DCanvasInner() {
         scaleH: 0.36,
       },
       {
-        label: "Conflict ?",
+        kind: "conflict" as const,
+        label: "Conflict !",
         hint: "Admin vs User reports",
         x: -0.44,
         canvasY: 746,
@@ -437,6 +431,7 @@ function Hero3DCanvasInner() {
         scaleH: 0.37,
       },
       {
+        kind: "unclear" as const,
         label: "Payment ?",
         hint: "Gateway & refunds?",
         x: 0.38,
@@ -446,6 +441,7 @@ function Hero3DCanvasInner() {
         scaleH: 0.36,
       },
       {
+        kind: "unclear" as const,
         label: "Amazon ?",
         hint: "Exact v1 scope?",
         x: -0.46,
@@ -454,10 +450,20 @@ function Hero3DCanvasInner() {
         scaleW: 1.26,
         scaleH: 0.35,
       },
+      {
+        kind: "confirmed" as const,
+        label: "Login ✓",
+        hint: "Explicitly requested",
+        x: -0.75,
+        canvasY: 475,
+        uvY: 1 - 475 / CANVAS_H,
+        scaleW: 1.08,
+        scaleH: 0.3,
+      },
     ];
 
-    const popups = popupSpecs.map((spec) => {
-      const tex = createPopupBadgeTexture(spec.label, spec.hint, maxAniso);
+    const popups = popupSpecs.map((spec, idx) => {
+      const tex = createPopupBadgeTexture(spec.label, spec.hint, maxAniso, spec.kind);
       const geo = new THREE.PlaneGeometry(spec.scaleW, spec.scaleH);
       const mat = new THREE.MeshBasicMaterial({
         map: tex,
@@ -474,77 +480,51 @@ function Hero3DCanvasInner() {
       return { mesh, mat, geo, tex, baseY, uvY: spec.uvY, pop: 0 };
     });
 
-    let mouseX = 0;
-    let mouseY = 0;
-    let scrollFactor = 0;
-    let rafId = 0;
-
-    const handlePointerMove = (e: PointerEvent) => {
-      const rect = canvas.getBoundingClientRect();
-      mouseX = ((e.clientX - rect.left) / rect.width - 0.5) * 2;
-      mouseY = ((e.clientY - rect.top) / rect.height - 0.5) * 2;
-    };
-
-    const handleScroll = () => {
-      scrollFactor = Math.min(window.scrollY / 500, 1);
-    };
+    // Keep the document in a fixed 3D pose; scanning remains animated independently.
+    docGroup.rotation.set(0, 0, 0);
+    faceMat.uniforms.uBeamUvY.value = 1;
 
     const handleResize = () => {
       const w = canvas.clientWidth;
       const h = canvas.clientHeight;
       if (w && h) {
         camera.aspect = w / h;
+        camera.position.z = Math.max(5.05, 4.75 / camera.aspect);
         camera.updateProjectionMatrix();
         renderer.setSize(w, h, false);
+        renderer.render(scene, camera);
       }
     };
 
-    canvas.addEventListener("pointermove", handlePointerMove);
-    window.addEventListener("scroll", handleScroll, { passive: true });
     window.addEventListener("resize", handleResize);
 
+    let rafId = 0;
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const clock = new THREE.Clock();
-    const CYCLE_DURATION = 6.4;
-
+    const cycleDuration = 6.4;
     const animate = () => {
-      rafId = requestAnimationFrame(animate);
-      const t = clock.getElapsedTime();
-      const phase = t % CYCLE_DURATION;
-
-      docGroup.rotation.y = THREE.MathUtils.lerp(
-        docGroup.rotation.y,
-        mouseX * 0.24 + Math.sin(t * 0.45) * 0.06,
-        0.06
-      );
-      docGroup.rotation.x = THREE.MathUtils.lerp(
-        docGroup.rotation.x,
-        -mouseY * 0.14 + scrollFactor * 0.1,
-        0.06
-      );
-      docGroup.position.y = Math.sin(t * 1.1) * 0.035;
-
-      // Scan beam sweeps strictly inside the paper (UV 0.96 -> 0.04)
-      let beamUvY = 0.04;
-      let beamOpacity = 0.92;
+      if (!reducedMotion) rafId = requestAnimationFrame(animate);
+      const time = reducedMotion ? 0 : clock.getElapsedTime();
+      const phase = reducedMotion ? 4 : (time + 3.2) % cycleDuration;
+      let beamUvY: number;
+      let beamOpacity: number;
       let resetStage = false;
 
       if (phase < 2.8) {
-        const p = phase / 2.8;
-        beamUvY = 0.96 - p * 0.92;
+        beamUvY = 0.96 - (phase / 2.8) * 0.92;
         beamOpacity = 0.92;
       } else if (phase < 5.7) {
         beamUvY = 0.04;
         beamOpacity = 0.18;
       } else {
-        resetStage = true;
         beamUvY = 0.97;
-        beamOpacity = 0.0;
+        beamOpacity = 0;
+        resetStage = true;
       }
 
       faceMat.uniforms.uBeamUvY.value = beamUvY;
       beamMat.opacity = beamOpacity;
       glowMat.opacity = beamOpacity * 0.22;
-
       const beamWorldY = (beamUvY - 0.5) * faceH;
       scanBeam.position.y = beamWorldY;
       scanGlow.position.y = beamWorldY;
@@ -552,13 +532,12 @@ function Hero3DCanvasInner() {
       popups.forEach((item, idx) => {
         const shouldShow = !resetStage && beamUvY <= item.uvY + 0.02;
         const target = shouldShow ? 1 : 0;
-        item.pop = THREE.MathUtils.lerp(item.pop, target, shouldShow ? 0.12 : 0.18);
-
+        item.pop = reducedMotion ? target : THREE.MathUtils.lerp(item.pop, target, shouldShow ? 0.12 : 0.18);
         item.mat.opacity = item.pop;
-        const s = 0.72 + item.pop * 0.28;
-        item.mesh.scale.set(s, s, 1);
+        const scale = 0.72 + item.pop * 0.28;
+        item.mesh.scale.set(scale, scale, 1);
         item.mesh.position.z = 0.075 + item.pop * (0.24 + idx * 0.03);
-        item.mesh.position.y = item.baseY + item.pop * 0.06 + Math.sin(t * 2.2 + idx) * 0.012 * item.pop;
+        item.mesh.position.y = item.baseY;
       });
 
       renderer.render(scene, camera);
@@ -567,8 +546,6 @@ function Hero3DCanvasInner() {
 
     return () => {
       cancelAnimationFrame(rafId);
-      canvas.removeEventListener("pointermove", handlePointerMove);
-      window.removeEventListener("scroll", handleScroll);
       window.removeEventListener("resize", handleResize);
       docGeo.dispose();
       docMat.dispose();
@@ -597,8 +574,8 @@ function Hero3DCanvasInner() {
     <canvas
       ref={canvasRef}
       id="hero-3d-canvas"
-      className="w-full h-[500px] block cursor-grab active:cursor-grabbing"
-      aria-label="Interactive 3D requirement scanning document"
+      className="w-full h-[500px] block cursor-default"
+      aria-label="3D requirement scanning document"
     />
   );
 }

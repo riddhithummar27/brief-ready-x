@@ -36,6 +36,7 @@ export default function AllProjectsPage() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const { data, isLoading } = useQuery({
     queryKey: ["projects"],
@@ -109,6 +110,7 @@ export default function AllProjectsPage() {
   const handleDelete = async (id: string, name: string) => {
     try {
       await api.deleteProject(id);
+      setConfirmDeleteId(null);
       await queryClient.invalidateQueries({ queryKey: ["projects"] });
       pushToast({ title: "Project deleted", description: name, variant: "default" });
     } catch (err) {
@@ -210,8 +212,7 @@ export default function AllProjectsPage() {
                   <div className="space-y-3">
                     <div className="flex items-center justify-between gap-2 flex-wrap">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <Badge variant={p.is_demo ? "violet" : "blue"}>{p.category}</Badge>
-                        {p.is_demo && <Badge variant="mint">DEMO</Badge>}
+                        <Badge variant="blue">{p.category}</Badge>
                         <Badge variant={riskVariant(p.risk_level)}>
                           {(p.risk_level || "medium").toUpperCase()} RISK
                         </Badge>
@@ -314,15 +315,34 @@ export default function AllProjectsPage() {
                       >
                         {isArchived ? <ArchiveRestore className="w-4 h-4" /> : <Archive className="w-4 h-4" />}
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDelete(p.id, p.name)}
-                        aria-label={`Delete ${p.name}`}
-                        title="Delete project"
-                        className="p-2 rounded-lg text-[#798398] hover:text-[#E45D68] hover:bg-[#FFEDEC] transition"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      {confirmDeleteId === p.id ? (
+                        <div className="inline-flex items-center gap-1 rounded-lg bg-[#FFEDEC] px-2 py-1 border border-[#E45D68]">
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(p.id, p.name)}
+                            className="text-[11px] font-bold text-[#AA3240] hover:underline px-1"
+                          >
+                            Confirm
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="text-[11px] text-[#555F72] hover:text-[#172443] px-1"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(p.id)}
+                          aria-label={`Delete ${p.name}`}
+                          title="Delete project"
+                          className="p-2 rounded-lg text-[#798398] hover:text-[#E45D68] hover:bg-[#FFEDEC] transition"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 </Card>

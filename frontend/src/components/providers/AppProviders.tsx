@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { usePathname } from "next/navigation";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AlertCircle, CheckCircle2, Info, X } from "lucide-react";
 import { FloatingAssistant } from "@/components/chat/FloatingAssistant";
@@ -21,6 +22,7 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
   );
 
   const { toasts, dismissToast, setDarkMode } = useBriefStore();
+  const pathname = usePathname();
 
   useEffect(() => {
     const saved = window.localStorage.getItem("briefready_theme");
@@ -32,7 +34,7 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
   return (
     <QueryClientProvider client={queryClient}>
       {children}
-      <FloatingAssistant />
+      {pathname !== "/" && <FloatingAssistant />}
 
       {/* Toast Notifications */}
       <div className="fixed top-4 right-4 z-[60] flex flex-col gap-2 max-w-sm w-full pointer-events-none">

@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import html
+import re
+import secrets
+from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from app.core.security import (
-    create_clarification_share_token,
     get_actor_context,
-    verify_clarification_share_token,
+    limiter,
 )
 from app.db.repository import BriefRepository, get_repository
 from app.schemas.analysis import (
@@ -22,6 +24,7 @@ from app.schemas.analysis import (
     ImpactPreviewRequest,
     PublicClarificationSubmitRequest,
     PublicRequirementApprovalRequest,
+    ProjectShareLinkCreateRequest,
     QuestionCreateRequest,
     QuestionUpdateRequest,
     RiskUpdateRequest,
@@ -105,42 +108,69 @@ async def delete_question(
 @router.post("/projects/{project_id}/questions/share-link")
 async def create_question_share_link(
     project_id: str,
+    body: ProjectShareLinkCreateRequest = ProjectShareLinkCreateRequest(),
     actor: dict = Depends(get_actor_context),
     repo: BriefRepository = Depends(get_repository),
 ):
     repo.get_project_raw(project_id, actor)
-    token = create_clarification_share_token(project_id)
-    return {"share_token": token, "share_path": f"/clarify/{token}"}
+    created = repo.create_client_share_link(project_id, actor, body.expires_in_days)
+    token = created["share_token"]
+    return {**created, "share_path": f"/clarify/{token}"}
+
+
+@router.get("/projects/{project_id}/questions/share-links")
+async def list_question_share_links(
+    project_id: str,
+    actor: dict = Depends(get_actor_context),
+    repo: BriefRepository = Depends(get_repository),
+):
+    return {"links": repo.list_client_share_links(project_id, actor)}
+
+
+@router.delete("/projects/{project_id}/questions/share-links/{link_id}")
+async def revoke_question_share_link(
+    project_id: str,
+    link_id: str,
+    actor: dict = Depends(get_actor_context),
+    repo: BriefRepository = Depends(get_repository),
+):
+    return {"link": repo.revoke_client_share_link(project_id, link_id, actor)}
 
 
 @router.get("/public/clarify/{token}")
+@limiter.limit("60/minute")
 async def get_public_clarification(
+    request: Request,
     token: str,
     repo: BriefRepository = Depends(get_repository),
 ):
-    project_id = verify_clarification_share_token(token)
+    project_id = repo.resolve_client_share_link(token)["project_id"]
     return repo.get_public_clarification_bundle(project_id)
 
 
 @router.post("/public/clarify/{token}/submit")
+@limiter.limit("10/minute")
 async def submit_public_clarification(
+    request: Request,
     token: str,
     body: PublicClarificationSubmitRequest,
     repo: BriefRepository = Depends(get_repository),
 ):
-    project_id = verify_clarification_share_token(token)
+    project_id = repo.resolve_client_share_link(token)["project_id"]
     return repo.submit_public_clarification_answers(
-        project_id, [a.model_dump() for a in body.answers]
+        project_id, [a.model_dump() for a in body.answers], body.client_name, body.client_email
     )
 
 
 @router.post("/public/clarify/{token}/approve")
+@limiter.limit("10/minute")
 async def approve_public_requirements_endpoint(
+    request: Request,
     token: str,
     body: PublicRequirementApprovalRequest,
     repo: BriefRepository = Depends(get_repository),
 ):
-    project_id = verify_clarification_share_token(token)
+    project_id = repo.resolve_client_share_link(token)["project_id"]
     return repo.approve_public_requirements(
         project_id=project_id,
         approved_codes=body.approved_codes,
@@ -171,6 +201,25 @@ async def get_project_collaboration(
     }
 
 
+@router.get("/projects/{project_id}/decisions")
+async def get_project_decisions(
+    project_id: str,
+    actor: dict = Depends(get_actor_context),
+    repo: BriefRepository = Depends(get_repository),
+):
+    return {"decisions": repo.list_project_decisions(project_id, actor)}
+
+
+@router.post("/projects/{project_id}/scope-baselines")
+async def freeze_project_scope(
+    project_id: str,
+    actor: dict = Depends(get_actor_context),
+    repo: BriefRepository = Depends(get_repository),
+):
+    baseline = repo.freeze_approved_scope(project_id, actor)
+    return {"project_id": project_id, "baseline": baseline}
+
+
 @router.patch("/projects/{project_id}/collaboration")
 async def update_project_collaboration(
     project_id: str,
@@ -189,7 +238,9 @@ async def update_project_collaboration(
 
 
 @router.post("/projects/{project_id}/collaboration/compose-email")
+@limiter.limit("10/minute")
 async def compose_project_clarification_email(
+    request: Request,
     project_id: str,
     body: CollaborationEmailComposeRequest,
     actor: dict = Depends(get_actor_context),
@@ -201,7 +252,7 @@ async def compose_project_clarification_email(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     detail = repo.get_project_detail(project_id, actor)
-    token = create_clarification_share_token(project_id)
+    token = repo.create_client_share_link(project_id, actor)["share_token"]
     base = (body.portal_base_url or "http://localhost:3000").rstrip("/")
     share_url = f"{base}/clarify/{token}"
     draft = await compose_personalized_clarification_email(
@@ -219,7 +270,9 @@ async def compose_project_clarification_email(
 
 
 @router.post("/projects/{project_id}/collaboration/send-email")
+@limiter.limit("5/minute")
 async def send_project_clarification_email(
+    request: Request,
     project_id: str,
     body: CollaborationEmailSendRequest,
     actor: dict = Depends(get_actor_context),
@@ -231,34 +284,61 @@ async def send_project_clarification_email(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     detail = repo.get_project_detail(project_id, actor)
-    token = create_clarification_share_token(project_id)
     base = (body.portal_base_url or "http://localhost:3000").rstrip("/")
-    share_url = f"{base}/clarify/{token}"
-
-    draft = await compose_personalized_clarification_email(
-        detail=detail,
-        share_url=share_url,
-        client_email=clean_email,
-        client_name=body.client_name,
-        mode=body.mode,
-        custom_note=body.custom_note,
-    )
-    final_subject = (body.subject or "").strip() or draft["subject"]
-    custom_text_trimmed = (body.body_text or "").strip()
-    final_text = custom_text_trimmed or draft["body_text"]
-    if (body.body_html or "").strip():
-        final_html = body.body_html.strip()
-    elif custom_text_trimmed:
-        escaped_lines = "<br/>".join(html.escape(line) for line in custom_text_trimmed.splitlines())
-        final_html = (
-            '<div style="font-family:Inter,Segoe UI,Arial,sans-serif;max-width:640px;'
-            'margin:0 auto;padding:24px;color:#172443;font-size:14px;line-height:1.6;">'
-            f"{escaped_lines}</div>"
-        )
-    else:
-        final_html = draft["body_html"]
+    smtp_override_dict = body.smtp_override.model_dump() if body.smtp_override else None
+    smtp_ready = bool(resolve_smtp_config(smtp_override_dict)["configured"])
+    parsed_share = None
+    if body.share_url:
+        parsed_share = urlsplit(body.share_url.strip())
+        if parsed_share.scheme not in {"http", "https"} or not re.fullmatch(r"/clarify/[A-Za-z0-9._-]+/?", parsed_share.path):
+            raise HTTPException(status_code=400, detail="The preview share link is invalid. Compose the email again.")
+    final_subject = (body.subject or "").strip() or f"Clarification questions for {detail['project'].get('name', 'your project')}"
+    unanswered_count = sum(1 for question in detail.get("client_questions", []) if question.get("status") not in ("answered", "dismissed"))
+    share_url = body.share_url.strip() if body.share_url else ""
+    send_key = body.idempotency_key or secrets.token_urlsafe(24)
+    claim = repo.claim_email_send_safe(project_id, actor, send_key)
+    if not claim["claimed"]:
+        if claim["status"] == "processing":
+            raise HTTPException(status_code=409, detail="This email request is already being processed. Please wait before retrying.")
+        cached = claim.get("response") or {}
+        if claim["status"] == "failed":
+            raise HTTPException(status_code=502, detail=cached.get("message") or "The previous email attempt failed. Start a new send attempt to retry.")
+        return {**cached, "duplicate_prevented": True}
 
     try:
+        if parsed_share:
+            share_url = body.share_url.strip()
+        else:
+            token = repo.create_client_share_link(
+                project_id,
+                actor,
+                revoke_existing=smtp_ready,
+            )["share_token"]
+            share_url = f"{base}/clarify/{token}"
+
+        draft = await compose_personalized_clarification_email(
+            detail=detail,
+            share_url=share_url,
+            client_email=clean_email,
+            client_name=body.client_name,
+            mode=body.mode,
+            custom_note=body.custom_note,
+        )
+        final_subject = (body.subject or "").strip() or draft["subject"]
+        custom_text_trimmed = (body.body_text or "").strip()
+        final_text = custom_text_trimmed or draft["body_text"]
+        if (body.body_html or "").strip():
+            final_html = body.body_html.strip()
+        elif custom_text_trimmed:
+            escaped_lines = "<br/>".join(html.escape(line) for line in custom_text_trimmed.splitlines())
+            final_html = (
+                '<div style="font-family:Inter,Segoe UI,Arial,sans-serif;max-width:640px;'
+                'margin:0 auto;padding:24px;color:#172443;font-size:14px;line-height:1.6;">'
+                f"{escaped_lines}</div>"
+            )
+        else:
+            final_html = draft["body_html"]
+
         delivery = send_smtp_email(
             to_email=clean_email,
             subject=final_subject,
@@ -267,7 +347,30 @@ async def send_project_clarification_email(
             smtp_override=body.smtp_override.model_dump() if body.smtp_override else None,
         )
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"SMTP email delivery failed: {exc}") from exc
+        failure_message = str(exc) if "SMTP" in str(exc) or "App Password" in str(exc) else "Email delivery failed. Check the email provider settings or recipient address and retry."
+        try:
+            repo.complete_email_send_safe(
+                project_id,
+                actor,
+                send_key,
+                "failed",
+                {"sent": False, "delivery_status": "failed", "provider": "smtp", "message": failure_message},
+            )
+            repo.record_email_outreach(
+                project_id=project_id,
+                actor=actor,
+                client_email=clean_email,
+                client_name=body.client_name,
+                mode=body.mode,
+                subject=final_subject,
+                delivery_result={"sent": False, "delivery_status": "failed", "provider": "smtp"},
+                reminder_hours=body.reminder_hours,
+                auto_followup_enabled=False,
+                unanswered_count=unanswered_count,
+            )
+        except Exception:
+            pass
+        raise HTTPException(status_code=502, detail=failure_message) from exc
 
     collab = repo.record_email_outreach(
         project_id=project_id,
@@ -281,17 +384,22 @@ async def send_project_clarification_email(
         auto_followup_enabled=body.auto_followup_enabled,
         unanswered_count=draft["unanswered_count"],
     )
-    return {
+    response = {
         **delivery,
         "share_url": share_url,
         "subject": final_subject,
         "body_text": final_text,
         "collaboration": collab,
     }
+    cached_response = {key: value for key, value in response.items() if key != "body_text"}
+    repo.complete_email_send_safe(project_id, actor, send_key, "completed", cached_response)
+    return response
 
 
 @router.post("/projects/{project_id}/collaboration/followup-questions")
+@limiter.limit("6/minute")
 async def generate_project_followup_questions(
+    request: Request,
     project_id: str,
     body: FollowupGenerateRequest,
     actor: dict = Depends(get_actor_context),
@@ -326,7 +434,9 @@ async def update_risk(
 
 
 @router.post("/projects/{project_id}/impact-preview")
+@limiter.limit("6/minute")
 async def preview_scope_impact(
+    request: Request,
     project_id: str,
     body: ImpactPreviewRequest,
     actor: dict = Depends(get_actor_context),
