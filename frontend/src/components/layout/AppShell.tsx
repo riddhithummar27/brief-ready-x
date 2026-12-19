@@ -58,8 +58,6 @@ export function AppShell({
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const [isAuthed, setIsAuthed] = useState(false);
-  const [demoAllowed, setDemoAllowed] = useState(false);
-
   useEffect(() => {
     let active = true;
     const redirect = () => {
@@ -70,25 +68,11 @@ export function AppShell({
       const ok = hasAuthenticatedSession();
       setIsAuthed(ok);
       setAuthUser(getStoredAuthUser());
-      setDemoAllowed(false);
       if (ok) {
         setAuthChecked(true);
         return;
       }
       setAuthChecked(false);
-      if (projectId) {
-        try {
-          const detail = await api.getProject(projectId);
-          if (!active) return;
-          if (detail.project.is_demo) {
-            setDemoAllowed(true);
-            setAuthChecked(true);
-            return;
-          }
-        } catch {
-          if (!active) return;
-        }
-      }
       if (active) {
         setAuthChecked(true);
         redirect();
@@ -118,7 +102,7 @@ export function AppShell({
       typeof api?.listProjects === "function"
         ? api.listProjects()
         : Promise.resolve({ projects: [], session_id: "" }),
-    enabled: authChecked && (isAuthed || demoAllowed),
+    enabled: authChecked && isAuthed,
     staleTime: 30_000,
   });
 
@@ -312,7 +296,7 @@ export function AppShell({
     </div>
   );
 
-  if (!authChecked || (!isAuthed && !demoAllowed)) {
+  if (!authChecked || !isAuthed) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#F7F8FA] dark:bg-[#0F1629] text-[#555F72] dark:text-[#A1ABC2]">
         <div className="flex items-center gap-2.5 text-sm font-medium">

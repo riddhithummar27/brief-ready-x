@@ -73,9 +73,9 @@ export default function ContactPage() {
             </Card>
             <Card className="p-5 space-y-2">
               <MessageSquare className="w-5 h-5 text-[#27B889]" />
-              <h3 className="font-heading font-semibold text-sm text-ink">Hackathon Demo</h3>
+              <h3 className="font-heading font-semibold text-sm text-ink">Workspace Access</h3>
               <p className="text-xs text-ink-secondary">
-                No login required—use Try Live Demo from the top bar to explore immediately.
+                Sign in or create an account to analyze requirements and access your stored project briefs.
               </p>
             </Card>
           </div>

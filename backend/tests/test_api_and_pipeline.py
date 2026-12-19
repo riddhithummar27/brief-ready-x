@@ -29,7 +29,24 @@ from app.core.config import get_settings
 get_settings.cache_clear()
 
 from app.core.security import sanitize_text_input, wrap_untrusted_document
+from app.db.repository import get_repository
 from app.main import app
+from tests.sample_project_fixture import DEMO_PROJECT_CATEGORY, build_demo_analysis
+
+
+def _seed_sample_project(client: TestClient, headers: dict) -> dict:
+    signed_sid = client.get("/api/projects", headers=headers).json()["session_id"]
+    repo = get_repository()
+    return repo.save_full_analysis(
+        analysis=build_demo_analysis(),
+        actor={"session_id": signed_sid, "user_id": None},
+        category=DEMO_PROJECT_CATEGORY,
+        additional_context="Test fixture",
+        analysis_depth="standard",
+        source_type="text",
+        is_demo=False,
+        model_used="test-fixture-v1",
+    )
 from app.schemas.analysis import PriorityLevel, RequirementClassification, RequirementsBucket
 from app.services.analysis_pipeline import (
     _Stage2ClassifiedReq,
@@ -319,12 +336,10 @@ def test_analyze_pipeline_with_mocked_gemini_and_exports(client: TestClient):
         assert exp.content.startswith(prefix)
 
 
-def test_demo_load_and_chatbot_mocked(client: TestClient):
+def test_chatbot_mocked_on_seeded_project(client: TestClient):
     headers = {"X-Session-Id": "session_demo_judge_99"}
-    demo = client.post("/api/demo/load", headers=headers)
-    assert demo.status_code == 200
-    data = demo.json()
-    assert data["project"]["is_demo"] is True
+    data = _seed_sample_project(client, headers)
+    assert data["project"]["is_demo"] is False
     pid = data["project"]["id"]
     assert any(r["classification"] == "contradictory" for r in data["requirements"])
 
@@ -490,10 +505,8 @@ async def test_groq_primary_and_gemini_fallback(monkeypatch):
 def test_master_spec_lifecycle_council_clarify_duplicate_and_reports(client):
     headers = {"X-Session-Id": "session-master-spec-01"}
 
-    # 1. Load demo and inspect 6-Agent Council + 19 brief sections + risk/unresolved counts
-    demo_res = client.post("/api/demo/load", headers=headers)
-    assert demo_res.status_code == 200
-    detail = demo_res.json()
+    # 1. Seed project and inspect 6-Agent Council + 19 brief sections + risk/unresolved counts
+    detail = _seed_sample_project(client, headers)
     pid = detail["project"]["id"]
 
     assert len(detail.get("agent_council", [])) == 6
@@ -582,9 +595,7 @@ def test_chat_photo_and_scanned_pdf_upload(client):
     from PIL import Image
 
     headers = {"X-Session-Id": "session-vision-chat-01"}
-    demo_res = client.post("/api/demo/load", headers=headers)
-    assert demo_res.status_code == 200
-    pid = demo_res.json()["project"]["id"]
+    pid = _seed_sample_project(client, headers)["project"]["id"]
 
     # Create valid PNG bytes in memory
     img = Image.new("RGB", (120, 60), color=(255, 255, 255))
@@ -645,9 +656,7 @@ def test_chat_photo_and_scanned_pdf_upload(client):
 
 def test_impact_preview_grounding_and_math_verification(client: TestClient):
     headers = {"X-Session-Id": "session-impact-verify-01"}
-    demo_res = client.post("/api/demo/load", headers=headers)
-    assert demo_res.status_code == 200
-    pid = demo_res.json()["project"]["id"]
+    pid = _seed_sample_project(client, headers)["project"]["id"]
     detail = client.get(f"/api/projects/{pid}", headers=headers).json()
     real_req = detail["requirements"][0]
     real_code = real_req["code"]
@@ -1331,9 +1340,7 @@ def test_mediconnect_healthcare_domain_and_feature_completeness():
 
 def test_client_collaboration_email_followup_approval_and_scope_alerts(client: TestClient, monkeypatch):
     headers = {"X-Session-Id": "session_collab_e2e_test"}
-    demo = client.post("/api/demo/load", headers=headers)
-    assert demo.status_code == 200
-    data = demo.json()
+    data = _seed_sample_project(client, headers)
     pid = data["project"]["id"]
     first_q = data["client_questions"][0]
 
@@ -1710,10 +1717,8 @@ def test_analyze_rejects_gibberish_with_enter_valid_details(client: TestClient):
 
 def test_blueprint_generator_grounded_domain_and_exports(client: TestClient):
     headers = {"X-Session-Id": "session_blueprint_e2e"}
-    # Load demo project first
-    demo = client.post("/api/demo/load", headers=headers)
-    assert demo.status_code == 200
-    pid = demo.json()["project"]["id"]
+    # Seed project first
+    pid = _seed_sample_project(client, headers)["project"]["id"]
 
     # 1. Before generation, blueprint is None
     g0 = client.get(f"/api/projects/{pid}/blueprint", headers=headers)
@@ -1824,9 +1829,9 @@ def test_blueprint_generator_grounded_domain_and_exports(client: TestClient):
 def test_demo_projects_are_session_isolated(client: TestClient):
     owner = {"X-Session-Id": "demo_owner_regression"}
     other = {"X-Session-Id": "demo_other_regression"}
-    loaded = client.post("/api/demo/load", headers=owner)
-    assert loaded.status_code == 200
-    project_id = loaded.json()["project"]["id"]
+    loaded = _seed_sample_project(client, owner)
+    assert "project" in loaded
+    project_id = loaded["project"]["id"]
     assert client.get(f"/api/projects/{project_id}", headers=owner).status_code == 200
     assert client.get(f"/api/projects/{project_id}", headers=other).status_code == 403
     assert project_id not in {p["id"] for p in client.get("/api/projects", headers=other).json()["projects"]}
@@ -1870,11 +1875,10 @@ def test_project_templates_decision_history_share_link_revocation_and_issue_expo
     assert all({"id", "name", "category", "description", "clarification_focus"} <= set(t.keys()) for t in templates)
 
     # 2. Load demo project -> issue-export before approvals rejects cleanly with 409
-    demo = client.post("/api/demo/load", headers=headers)
-    assert demo.status_code == 200
-    pid = demo.json()["project"]["id"]
-    first_req_code = demo.json()["requirements"][0]["code"]
-    first_q = demo.json()["client_questions"][0]
+    demo = _seed_sample_project(client, headers)
+    pid = demo["project"]["id"]
+    first_req_code = demo["requirements"][0]["code"]
+    first_q = demo["client_questions"][0]
 
     pre_exp = client.get(f"/api/projects/{pid}/issue-export/jira", headers=headers)
     assert pre_exp.status_code == 409

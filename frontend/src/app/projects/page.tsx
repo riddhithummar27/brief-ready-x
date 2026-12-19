@@ -210,8 +210,7 @@ export default function AllProjectsPage() {
                   <div className="space-y-3">
                     <div className="flex items-center justify-between gap-2 flex-wrap">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <Badge variant={p.is_demo ? "violet" : "blue"}>{p.category}</Badge>
-                        {p.is_demo && <Badge variant="mint">DEMO</Badge>}
+                        <Badge variant="blue">{p.category}</Badge>
                         <Badge variant={riskVariant(p.risk_level)}>
                           {(p.risk_level || "medium").toUpperCase()} RISK
                         </Badge>

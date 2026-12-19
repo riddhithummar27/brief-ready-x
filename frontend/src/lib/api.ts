@@ -139,8 +139,6 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  loadDemoProject: () => request<ProjectDetail>("/api/demo/load", { method: "POST" }),
-
   getProject: (projectId: string) => request<ProjectDetail>(`/api/projects/${projectId}`),
 
   listProjectTemplates: () => request<{ templates: ProjectTemplate[] }>("/api/project-templates"),

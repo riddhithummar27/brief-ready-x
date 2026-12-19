@@ -751,21 +751,24 @@ class BriefRepository:
             rows = query.execute().data or []
             visible = [
                 r for r in rows
-                if (actor.get("user_id") and r.get("user_id") == actor.get("user_id"))
-                or r.get("owner_session_id") == actor["session_id"]
+                if not r.get("is_demo")
+                and (
+                    (actor.get("user_id") and r.get("user_id") == actor.get("user_id"))
+                    or r.get("owner_session_id") == actor["session_id"]
+                )
             ]
             return self._enrich_projects_summary(visible)
 
         with self._conn() as conn:
             if actor.get("user_id"):
                 rows = conn.execute(
-                    """SELECT * FROM projects WHERE owner_session_id = ? OR user_id = ?
+                    """SELECT * FROM projects WHERE is_demo = 0 AND (owner_session_id = ? OR user_id = ?)
                        ORDER BY updated_at DESC""",
                     (actor["session_id"], actor["user_id"]),
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    """SELECT * FROM projects WHERE owner_session_id = ?
+                    """SELECT * FROM projects WHERE is_demo = 0 AND owner_session_id = ?
                        ORDER BY updated_at DESC""",
                     (actor["session_id"],),
                 ).fetchall()

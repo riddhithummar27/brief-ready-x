@@ -2,10 +2,8 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { ArrowRight, BadgeCheck, Check, CircleAlert, CircleHelp, ClipboardCheck, FileCheck2, FileInput, FileSearch, GitBranch, Layers3, ListChecks, LockKeyhole, MessageSquareText, ScanLine, ShieldCheck, SlidersHorizontal, Sparkles, Target } from "lucide-react";
-import { api } from "@/lib/api";
-import type { ProjectDetail, RequirementClassification } from "@/types/brief";
+import type { RequirementClassification } from "@/types/brief";
 
 const stages = [
   { icon: FileInput, step: "01", label: "Input", title: "Capture Raw Context", text: "Paste a client email, conversation or project description, or upload a supported document.", output: "Original request preserved" },
@@ -57,30 +55,13 @@ function useSectionMotion() {
 
 export function LandingStory() {
   const ref = useSectionMotion();
-  const router = useRouter();
   const [highlight, setHighlight] = useState(false);
   const [stage, setStage] = useState(0);
   const [engine, setEngine] = useState(0);
   const [category, setCategory] = useState<RequirementClassification>("confirmed");
-  const [project, setProject] = useState<ProjectDetail | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  async function loadSample(open = false) {
-    setBusy(true);
-    setError("");
-    try {
-      const detail = project || await api.loadDemoProject();
-      setProject(detail);
-      if (open) router.push("/projects/" + detail.project.id);
-    } catch {
-      setError("The sample could not be loaded. Please try again.");
-    } finally {
-      setBusy(false);
-    }
-  }
   const selectedStage = stages[stage];
   const selectedEngine = engines[engine];
-  const items = project ? project.requirements.filter((r) => r.classification === category) : sample.filter((r) => r.key === category);
+  const items = sample.filter((r) => r.key === category);
   const categories = sample.map((s) => s.key);
 
   return (
@@ -161,18 +142,15 @@ export function LandingStory() {
           <div className="br-kicker"><FileSearch size={16} /> Workspace preview</div>
           <h2>Inspect Evidence-Backed Findings</h2>
         </div>
-          <button type="button" className="br-outline-button" disabled={busy} onClick={() => loadSample(true)}>Open Full Analysis Workspace <ArrowRight size={16} /></button>
+          <Link href="/analyze" className="br-outline-button">Start Requirement Analysis <ArrowRight size={16} /></Link>
         </div>
         <div className="br-workbench">
           <div className="br-workbench-top">
-            <div><small>{project ? "LOADED DEMO PROJECT" : "ILLUSTRATIVE EXAMPLE"}</small><h3>{project ? project.project.name : "E-commerce website"}</h3></div>
-            {project ? <span className="br-chip blue">{project.project.completeness_score}% complete</span> :
-              <button type="button" className="br-outline-button" disabled={busy} onClick={() => loadSample()}>{busy ? "Loading…" : "Load demo data"}</button>}
+            <div><small>ILLUSTRATIVE EXAMPLE</small><h3>E-commerce website</h3></div>
           </div>
-          {error && <p className="br-error" role="alert">{error}</p>}
           <div className="br-tabs" role="group" aria-label="Requirement categories">
             {categories.map((key, i) => <button type="button" key={key} aria-pressed={category === key} onClick={() => setCategory(key)}>
-              {sample[i].label} ({project ? project.requirements.filter((r) => r.classification === key).length : 1})
+              {sample[i].label} (1)
             </button>)}
           </div>
           <div className="br-workbench-results">
@@ -180,14 +158,9 @@ export function LandingStory() {
               <article className="br-preview-result" key={i}>
                 <span className={"br-chip " + (category === "confirmed" ? "mint" : category === "unclear" ? "amber" : "rose")}>{sample.find((s) => s.key === category)?.label}</span>
                 <h4>{item.title}</h4>
-                {"quote" in item ? <>
-                  {item.quote && <blockquote>“{item.quote}”</blockquote>}<p>{item.detail}</p>
-                </> : <>
-                  <p>{item.description}</p>
-                  {item.evidence.filter((e) => e.verified_in_source && e.start_offset != null).slice(0, 2).map((e, n) => <blockquote key={n}>“{e.quote}”</blockquote>)}
-                </>}
+                {item.quote && <blockquote>“{item.quote}”</blockquote>}<p>{item.detail}</p>
               </article>
-            )) : <p>No findings in this category for the loaded project.</p>}
+            )) : <p>No findings in this category.</p>}
           </div>
         </div>
       </section>

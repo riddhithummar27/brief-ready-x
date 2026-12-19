@@ -404,7 +404,7 @@ export function AnalysisWorkspace({
       projectId={project.id}
       projectName={project.name}
       title={project.name}
-      subtitle={`${project.category} • ${project.is_demo ? "LIVE DEMO WORKSPACE" : "ANALYZED PROJECT"}`}
+      subtitle={`${project.category} • ANALYZED PROJECT`}
       actions={
         <div className="flex items-center gap-2">
           <Button size="sm" variant="outline" onClick={handleCopySummary}>

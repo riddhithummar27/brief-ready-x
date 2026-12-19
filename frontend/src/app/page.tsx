@@ -1,12 +1,10 @@
 "use client";
 
-import React, { useState } from "react";
+import React from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { ArrowDown, ArrowRight, Menu, Play, ShieldCheck } from "lucide-react";
+import { ArrowDown, ArrowRight, Menu, ShieldCheck } from "lucide-react";
 import { BriefReadyLogo } from "@/components/brand/BriefReadyLogo";
-import { api } from "@/lib/api";
 import { LandingStory } from "@/components/landing/LandingStory";
 import { useLandingMotion } from "@/components/landing/useLandingMotion";
 
@@ -17,20 +15,6 @@ const HeroDocument3D = dynamic(
 
 export default function LandingPage() {
   const landingRef = useLandingMotion();
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-  const router = useRouter();
-  async function openDemo() {
-    setLoading(true);
-    setError("");
-    try {
-      const detail = await api.loadDemoProject();
-      router.push("/projects/" + detail.project.id);
-    } catch {
-      setError("The demo could not be loaded. Please try again.");
-      setLoading(false);
-    }
-  }
   return (
     <div className="br-landing" ref={landingRef}>
       <div className="br-scroll-progress" aria-hidden="true" />
@@ -46,15 +30,15 @@ export default function LandingPage() {
             <a href="#preview">Live preview</a>
           </nav>
           <div className="br-header-actions">
-            <Link href="/login" className="br-signin">Sign in</Link>
-            <Link href="/login" className="br-login">Log in</Link>
+            <Link href="/login" className="br-signin">Log in</Link>
+            <Link href="/signup" className="br-login">Sign up</Link>
             <Link href="/analyze" className="br-nav-cta">Analyze a Requirement <ArrowRight size={15} /></Link>
             <details className="br-mobile-menu">
               <summary aria-label="Open navigation"><Menu size={20} /></summary>
               <nav aria-label="Mobile navigation">
                 <a href="#intelligence">Intelligence</a><a href="#workflow">Workflow</a>
                 <a href="#preview">Live preview</a>
-                <Link href="/login">Sign in</Link><Link href="/login">Log in</Link>
+                <Link href="/login">Log in</Link><Link href="/signup">Sign up</Link>
                 <Link href="/analyze">Analyze a Requirement</Link>
               </nav>
             </details>
@@ -70,9 +54,8 @@ export default function LandingPage() {
               <p>Turn uncertain client conversations into clear, evidence-linked project briefs. Find the gaps, resolve conflicts and plan with confidence.</p>
               <div className="br-hero-actions">
                 <Link href="/analyze" className="br-primary">Analyze a Requirement <ArrowRight size={18} /></Link>
-                <button type="button" onClick={openDemo} disabled={loading} className="br-secondary"><Play size={16} /> {loading ? "Loading demo…" : "Try Live Demo"}</button>
+                <Link href="/dashboard" className="br-secondary">Open Workspace <ArrowRight size={16} /></Link>
               </div>
-              {error && <p role="alert" className="br-error">{error}</p>}
               <div className="br-hero-caption"><ShieldCheck size={17} /> Source-linked findings <span /> Human-controlled decisions</div>
             </div>
             <div className="br-visual">

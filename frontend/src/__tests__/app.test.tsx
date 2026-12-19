@@ -15,20 +15,17 @@ vi.mock("next/navigation", () => ({
 // Mock API module
 vi.mock("@/lib/api", () => ({
   api: {
-    loadDemoProject: vi.fn().mockResolvedValue({
-      project: { id: "demo-123", name: "NovaCart Demo" },
-    }),
     analyzeProject: vi.fn().mockResolvedValue({
       project: { id: "proj-456", name: "Custom App" },
     }),
     getProject: vi.fn().mockResolvedValue({
       project: {
         id: "demo-123",
-        name: "NovaCart E-Commerce Platform (Live Demo)",
+        name: "Custom E-Commerce Store",
         category: "E-Commerce & SaaS",
         summary: "Mobile-friendly storefront",
         status: "analyzed",
-        is_demo: true,
+        is_demo: false,
         completeness_score: 68,
         completeness_explanation: "Rule-based readiness score",
         completeness_breakdown: {
@@ -288,7 +285,7 @@ describe("BriefReady X Frontend Flows", () => {
   it("renders landing page with Sign in, Log in, and Analyze links", async () => {
     renderWithQuery(<LandingPage />);
     expect(screen.getByText(/From client request to project brief/i)).toBeInTheDocument();
-    expect(screen.getAllByRole("link", { name: /^Sign in$/i })[0]).toHaveAttribute("href", "/login");
+    expect(screen.getAllByRole("link", { name: /^Sign up$/i })[0]).toHaveAttribute("href", "/signup");
     expect(screen.getAllByRole("link", { name: /^Log in$/i })[0]).toHaveAttribute("href", "/login");
     expect(screen.getAllByRole("link", { name: /Analyze a Requirement/i })[0]).toHaveAttribute(
       "href",
