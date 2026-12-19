@@ -159,6 +159,19 @@ export interface ProjectTemplate {
   clarification_focus: string[];
 }
 
+export interface DemoScenario {
+  id: string;
+  number: number;
+  title: string;
+  project_name: string;
+  category: string;
+  difficulty: "Beginner" | "Intermediate" | "Advanced";
+  summary: string;
+  testing_purpose: string[];
+  raw_request: string;
+  additional_context: string;
+}
+
 export interface ClientShareLinkRecord {
   id: string;
   project_id: string;

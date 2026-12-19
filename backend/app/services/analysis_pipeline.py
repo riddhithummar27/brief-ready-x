@@ -2078,7 +2078,8 @@ def _build_measurable_acceptance_criteria(
     if "guest" in low and ("account" in low or "checkout" in low):
         checks.append("Both authenticated checkout and registration-free guest checkout complete end-to-end with order confirmation.")
     if any(k in low for k in ("patient registration", "medical profile", "create account", "register")):
-        checks.append("Form enforces required field and duplicate-account checks (HTTP 409 on conflict); saved medical profile fields round-trip identically on reload.")
+        profile_kind = "medical profile" if any(m in low for m in ("patient", "medical", "doctor", "clinic", "health")) else "account profile"
+        checks.append(f"Form enforces required field and duplicate-account checks (HTTP 409 on conflict); saved {profile_kind} fields round-trip identically on reload.")
     if any(k in low for k in ("doctor search", "availability", "appointment booking", "book appointment")):
         checks.append("Slot booking atomically locks availability against concurrent double-booking (HTTP 409 on conflict) and reflects updated doctor slots within 1 request cycle.")
     if any(k in low for k in ("video call", "video consult")):
@@ -2131,6 +2132,168 @@ def _build_measurable_acceptance_criteria(
             )
 
     return normalize_generated_text(" ".join(checks))
+
+
+def _ensure_vague_and_dependency_hygiene(
+    bucket: RequirementsBucket,
+    raw_request: str,
+    stage5: _Stage5to7Output,
+) -> None:
+    """Guarantee qualitative terms ('modern', 'premium', 'simple', 'ASAP', 'soon') are surfaced in unclear,
+    prevent contradicted quotes from remaining confirmed, and prevent empty dependencies when integrations exist."""
+    raw = raw_request or ""
+    low_raw = raw.lower()
+
+    # 1. Remove confirmed items whose primary quote directly duplicates a contradiction statement
+    if bucket.contradictory:
+        conflict_quotes = {
+            ev.quote.strip().lower()
+            for c in bucket.contradictory
+            for ev in (c.evidence or [])
+            if ev.quote and len(ev.quote.strip()) >= 10
+        }
+        filtered_confirmed: List[RequirementItem] = []
+        for item in bucket.confirmed:
+            item_quotes = [ev.quote.strip().lower() for ev in (item.evidence or []) if ev.quote]
+            overlaps_conflict = any(
+                iq in cq or cq in iq for iq in item_quotes for cq in conflict_quotes
+            )
+            if overlaps_conflict and any(
+                kw in item.title.lower() for kw in ("admin", "report", "analytics", "page", "budget", "timeline")
+            ):
+                continue
+            filtered_confirmed.append(item)
+        bucket.confirmed = filtered_confirmed
+
+    # 2. Ensure explicit vague adjectives/timelines appear as UNCLEAR items with verified quotes
+    vague_probes = [
+        (
+            "Vague Design & UX Quality Criteria",
+            re.compile(r"\b(modern|attractive|premium|clean|simple|minimal|not too complicated|animation-heavy)\b", re.I),
+            "Subjective design/UX terms ('modern', 'premium', 'simple', 'minimal') lack concrete Figma specs, visual benchmarks, or interactive standards.",
+            "Please share 2-3 reference websites/apps or design guidelines specifying what 'modern/premium/minimal' means for layout and animations.",
+        ),
+        (
+            "Ambiguous Mobile Responsiveness Targets",
+            re.compile(r"\b(work\s+well\s+on\s+mobile(?:\s+phones)?)\b", re.I),
+            "Mobile compatibility lacks defined viewport breakpoints, supported OS/browser versions, and mobile checkout/navigation expectations.",
+            "Which mobile browsers/devices must be supported, and do you need a mobile-first PWA or responsive web layout only?",
+        ),
+        (
+            "Unclear Delivery Timeline ('ASAP' / 'Soon')",
+            re.compile(r"\b(as\s+soon\s+as\s+possible|asap|ready\s+soon)\b", re.I),
+            "Urgency phrases ('ASAP', 'soon') give no concrete launch date, phased milestone plan, or priority trade-offs.",
+            "What exact calendar target date do you have in mind for Version 1 launch, and which features can be deferred to Phase 2 if needed?",
+        ),
+    ]
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", raw) if s.strip()]
+    existing_unclear_blob = " ".join(
+        f"{r.title} {r.description} {' '.join(ev.quote for ev in r.evidence)}" for r in bucket.unclear
+    ).lower()
+
+    next_unclear_num = 90
+    for r in bucket.unclear:
+        m_num = re.search(r"(\d+)$", r.id)
+        if m_num:
+            next_unclear_num = max(next_unclear_num, int(m_num.group(1)))
+
+    for title, pat, desc, clarif in vague_probes:
+        if not pat.search(raw):
+            continue
+        matched_words = {m.group(1).lower() for m in pat.finditer(raw)}
+        if any(w in existing_unclear_blob for w in matched_words):
+            continue
+        sent = next((s for s in sentences if pat.search(s)), "")
+        if not sent:
+            continue
+        ok, start, end, exact_slice = find_quote_offsets(raw, sent)
+        if not ok:
+            continue
+        next_unclear_num += 1
+        code = f"REQ-{next_unclear_num:03d}"
+        bucket.unclear.append(
+            RequirementItem(
+                id=code,
+                code=code,
+                title=title,
+                description=desc,
+                requirement_type="ux" if "Timeline" not in title else "timeline",
+                classification=RequirementClassification.UNCLEAR,
+                priority=PriorityLevel.MEDIUM if "Timeline" not in title else PriorityLevel.HIGH,
+                confidence=0.88,
+                clarification=clarif,
+                reasoning="Vague qualitative phrasing found verbatim in client request.",
+                evidence=[
+                    EvidenceItem(
+                        quote=exact_slice,
+                        source_type="text",
+                        verified_in_source=True,
+                        start_offset=start,
+                        end_offset=end,
+                    )
+                ],
+                evidence_verified=True,
+                status=RequirementStatus.OPEN,
+            )
+        )
+        if not any(clarif[:35].lower() in q.question_text.lower() for q in stage5.client_questions):
+            stage5.client_questions.append(
+                ClientQuestionItem(
+                    question_text=clarif,
+                    reason=desc,
+                    related_requirement_code=code,
+                    priority=PriorityLevel.HIGH if "Timeline" in title else PriorityLevel.MEDIUM,
+                    expected_response_type="specification",
+                )
+            )
+
+    # 3. Guarantee meaningful dependency graph when external services or platform layers exist
+    if not stage5.dependencies:
+        all_blob = (low_raw + " " + " ".join(f"{r.title} {r.description}" for r in (bucket.confirmed + bucket.missing + bucket.unclear))).lower()
+        if any(k in all_blob for k in ("payment", "checkout", "order", "cart")):
+            stage5.dependencies.append(
+                DependencyItem(
+                    source_node="Payment Provider Selection & KYC",
+                    target_node="Checkout & Order Confirmation",
+                    dependency_type=DependencyType.BLOCKER,
+                    origin=DependencyOrigin.AI_INFERRED,
+                    explanation="Online payment capture and webhook confirmation depend on selecting and configuring a gateway.",
+                    is_blocker=True,
+                )
+            )
+        if any(k in all_blob for k in ("delivery", "shipping", "tracking", "courier", "logistics")):
+            stage5.dependencies.append(
+                DependencyItem(
+                    source_node="Courier / Tracking Partner API",
+                    target_node="Post-Purchase Order Tracking",
+                    dependency_type=DependencyType.INTEGRATION,
+                    origin=DependencyOrigin.AI_INFERRED,
+                    explanation="Real-time or milestone order tracking depends on shipping carrier webhook/API specs.",
+                    is_blocker=False,
+                )
+            )
+        if any(k in all_blob for k in ("admin", "dashboard", "upload", "manage", "menu")):
+            stage5.dependencies.append(
+                DependencyItem(
+                    source_node="Role-Based Auth & Database Schema",
+                    target_node="Admin Dashboard & Catalog Management",
+                    dependency_type=DependencyType.TECHNICAL,
+                    origin=DependencyOrigin.AI_INFERRED,
+                    explanation="Protected admin workflows depend on user authentication, role permissions, and persistent data storage.",
+                    is_blocker=True,
+                )
+            )
+        if any(k in all_blob for k in ("live video", "android", "3d", "streaming")):
+            stage5.dependencies.append(
+                DependencyItem(
+                    source_node="Core Architecture & Hosting Capacity",
+                    target_node="High-Complexity Media / Multi-Platform Modules",
+                    dependency_type=DependencyType.TECHNICAL,
+                    origin=DependencyOrigin.AI_INFERRED,
+                    explanation="Streaming, 3D rendering, or native mobile builds depend on finalized hosting, CDN, and API contracts.",
+                    is_blocker=True,
+                )
+            )
 
 
 def build_brief_sections(
@@ -2778,6 +2941,7 @@ Return JSON with this exact shape:
     stage5_raw = await generate_structured_json(stage5_system, stage5_prompt, temperature=0.15)
     stage5 = _Stage5to7Output.model_validate(stage5_raw)
     stage5 = augment_scopeshield_and_dependencies(bucket, raw_request, additional_context, stage5)
+    _ensure_vague_and_dependency_hygiene(bucket, raw_request, stage5)
     timings["stage_5_7_deliverables_questions_risks_deps"] = round(time.perf_counter() - t3, 3)
 
     # ---- STAGE 8 & 9: Brief Assembly, Completeness Scoring & Final Validation ----

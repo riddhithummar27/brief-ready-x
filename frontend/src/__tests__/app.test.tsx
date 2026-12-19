@@ -224,6 +224,14 @@ vi.mock("@/lib/api", () => ({
       },
     }),
     createQuestion: vi.fn().mockResolvedValue({ question: { id: "q-new" } }),
+    listDemoScenarios: vi.fn().mockResolvedValue({ scenarios: [] }),
+    demoLogin: vi.fn().mockResolvedValue({
+      user: { id: "u-demo", full_name: "Hackathon Judge (Demo)", email: "judge-demo@briefreadyx.app", email_verified: true },
+      access_token: "brx_tok.demo.sig",
+      is_demo_account: true,
+      message: "Signed in to the Hackathon Judge Demo Account.",
+    }),
+    resetDemoData: vi.fn().mockResolvedValue({ reset: true, projects_count: 2, message: "Demo workspace reset." }),
     signup: vi.fn().mockResolvedValue({
       user: { id: "u-1", full_name: "Alex Rivera", email: "alex@example.com", email_verified: true },
       access_token: "brx_tok.mock.sig",
@@ -261,6 +269,7 @@ import ExportCenterPage from "@/app/projects/[id]/export/page";
 import ImpactPreviewPage from "@/app/projects/[id]/impact/page";
 import PublicClarificationPage from "@/app/clarify/[token]/page";
 import SignUpPage from "@/app/signup/page";
+import LoginPage from "@/app/login/page";
 import SettingsPage from "@/app/settings/page";
 import { FloatingAssistant } from "@/components/chat/FloatingAssistant";
 import { api } from "@/lib/api";
@@ -517,6 +526,19 @@ describe("BriefReady X Frontend Flows", () => {
         current_password: "Password123",
       });
       expect(screen.getByText(/Your profile has been updated/i)).toBeInTheDocument();
+    });
+  });
+
+  it("displays demo account credentials and authenticates with one click", async () => {
+    clearAuthSession();
+    renderWithQuery(<LoginPage />);
+    expect(screen.getByText(/judge-demo@briefreadyx.app/i)).toBeInTheDocument();
+    expect(screen.getByText(/JudgeDemo2026!/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Try Demo Account/i }));
+
+    await waitFor(() => {
+      expect(api.demoLogin).toHaveBeenCalled();
+      expect(pushMock).toHaveBeenCalledWith("/scenarios");
     });
   });
 });

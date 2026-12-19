@@ -217,10 +217,45 @@ async def login(
     repo: BriefRepository = Depends(get_repository),
 ):
     res = repo.authenticate_user(body.email, body.password, actor["session_id"])
+    settings = get_settings()
+    is_demo_account = res["user"]["email"].strip().lower() == settings.demo_account_email.strip().lower()
     return {
         "user": res["user"],
         "access_token": res["access_token"],
+        "is_demo_account": is_demo_account,
         "message": f"Welcome back, {res['user'].get('full_name') or res['user']['email']}!",
+    }
+
+
+@router.post("/demo-login")
+@limiter.limit("20/minute")
+async def demo_login(
+    request: Request,
+    actor: dict = Depends(get_actor_context),
+    repo: BriefRepository = Depends(get_repository),
+):
+    """One-click sign in into the isolated Hackathon Judge Demo account."""
+    res = repo.authenticate_demo_user(actor["session_id"])
+    return {
+        "user": res["user"],
+        "access_token": res["access_token"],
+        "is_demo_account": True,
+        "message": "Signed in to the Hackathon Judge Demo Account.",
+    }
+
+
+@router.post("/demo-reset")
+@limiter.limit("10/minute")
+async def demo_reset(
+    request: Request,
+    actor: dict = Depends(get_actor_context),
+    repo: BriefRepository = Depends(get_repository),
+):
+    """Reset ONLY the isolated Hackathon Judge Demo account projects back to baseline."""
+    res = repo.reset_demo_account_data(actor)
+    return {
+        **res,
+        "message": f"Demo workspace reset cleanly ({res['projects_count']} baseline projects restored).",
     }
 
 

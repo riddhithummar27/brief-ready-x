@@ -2069,3 +2069,101 @@ def test_clear_saas_additional_context_and_no_false_opex_contamination():
     assert aug.dependencies[0].is_blocker is False
     comp = compute_completeness_report(bucket, aug.deliverables, aug.client_questions, aug.risks, aug.dependencies)
     assert comp.score >= 75, f"Expected clear SaaS score >= 75, got {comp.score}"
+
+
+def test_judge_demo_account_scenarios_isolation_and_reset(client: TestClient):
+    # 1. All 4 realistic demo scenarios are served cleanly
+    sc_res = client.get("/api/demo-scenarios")
+    assert sc_res.status_code == 200
+    scenarios = sc_res.json()["scenarios"]
+    assert len(scenarios) == 4
+    assert [s["difficulty"] for s in scenarios] == ["Beginner", "Intermediate", "Advanced", "Advanced"]
+    assert "UrbanVibe" in scenarios[0]["raw_request"]
+    assert "10,000 students" in scenarios[2]["raw_request"]
+
+    # 2. Create a private real user + project first
+    real_signup = client.post(
+        "/api/auth/signup",
+        headers={"X-Session-Id": "real-private-sess-01"},
+        json={"full_name": "Private Founder", "email": "private.founder@briefready.test", "password": "Password123"},
+    )
+    assert real_signup.status_code == 201
+    real_token = real_signup.json()["access_token"]
+    real_headers = {"Authorization": f"Bearer {real_token}", "X-Session-Id": "shared-browser-sess-01"}
+    priv_proj = client.post(
+        "/api/projects",
+        headers=real_headers,
+        json={"name": "Top Secret Stealth Fintech", "category": "FinTech & Payments", "summary": "Private stealth spec"},
+    )
+    assert priv_proj.status_code == 201
+    priv_pid = priv_proj.json()["project"]["id"]
+
+    # 3. Demo login from the SAME browser X-Session-Id works in 1 click & loads baseline projects
+    demo_res = client.post("/api/auth/demo-login", headers={"X-Session-Id": "shared-browser-sess-01"})
+    assert demo_res.status_code == 200, demo_res.text
+    demo_data = demo_res.json()
+    assert demo_data["is_demo_account"] is True
+    assert demo_data["user"]["email"] == "judge-demo@briefreadyx.app"
+    demo_headers = {"Authorization": f"Bearer {demo_data['access_token']}", "X-Session-Id": "shared-browser-sess-01"}
+
+    # 4. Demo user sees baseline projects and NEVER sees private user's project (even on same X-Session-Id)
+    demo_list = client.get("/api/projects", headers=demo_headers)
+    assert demo_list.status_code == 200
+    demo_pids = {p["id"] for p in demo_list.json()["projects"]}
+    assert len(demo_list.json()["projects"]) >= 2
+    assert priv_pid not in demo_pids
+    assert client.get(f"/api/projects/{priv_pid}", headers=demo_headers).status_code == 403
+
+    # 5. Real user CANNOT reset demo workspace (403), and CANNOT access demo projects
+    sample_demo_pid = next(iter(demo_pids))
+    assert client.get(f"/api/projects/{sample_demo_pid}", headers=real_headers).status_code == 403
+    assert client.post("/api/auth/demo-reset", headers=real_headers).status_code == 403
+
+    # 6. Demo user can create an extra project and reset back cleanly without affecting real user's private project
+    extra = client.post(
+        "/api/projects",
+        headers=demo_headers,
+        json={"name": "Temporary Judge Sandbox", "category": "Web Application", "summary": "Judge check"},
+    )
+    assert extra.status_code == 201
+    reset_res = client.post("/api/auth/demo-reset", headers=demo_headers)
+    assert reset_res.status_code == 200
+    assert reset_res.json()["reset"] is True
+    after_reset = client.get("/api/projects", headers=demo_headers).json()["projects"]
+    assert all(p["name"] != "Temporary Judge Sandbox" for p in after_reset)
+    # Real user's private project remains untouched
+    assert client.get(f"/api/projects/{priv_pid}", headers=real_headers).status_code == 200
+
+
+def test_vague_hygiene_and_no_duplicate_email_greeting():
+    from app.services.analysis_pipeline import _Stage5to7Output, _ensure_vague_and_dependency_hygiene
+    from app.services.collaboration_service import _build_deterministic_email
+
+    raw = (
+        "I need a website for my restaurant. It should look premium and attractive. "
+        "It should be ready as soon as possible. Order placement and payment are needed."
+    )
+    bucket = RequirementsBucket()
+    stage5 = _Stage5to7Output()
+    _ensure_vague_and_dependency_hygiene(bucket, raw, stage5)
+    unclear_blob = " ".join(r.title + " " + r.description for r in bucket.unclear).lower()
+    assert "premium" in unclear_blob or "modern" in unclear_blob
+    assert "asap" in unclear_blob or "soon" in unclear_blob
+    assert len(stage5.dependencies) >= 1
+
+    email_out = _build_deterministic_email(
+        ctx={
+            "project_name": "UrbanVibe",
+            "category": "E-Commerce",
+            "confirmed_count": 4,
+            "score": 45,
+            "unanswered_questions": [],
+            "missing_requirements": [],
+            "contradictions": [],
+            "answered_questions": [],
+            "critical_risks": [],
+        },
+        share_url="https://brief-ready-x.vercel.app/clarify/tok",
+        ai_intro="Hi there, please review the open questions below.",
+    )
+    assert email_out["body_text"].count("Hi there,") == 1

@@ -46,6 +46,11 @@ class Settings(BaseSettings):
     # Local fallback SQLite path when Supabase is not configured
     local_db_path: str = "data/briefready.db"
 
+    # Dedicated Hackathon Judge Demo Account (isolated user_id; resettable baseline)
+    demo_account_email: str = "judge-demo@briefreadyx.app"
+    demo_account_password: str = "JudgeDemo2026!"
+    demo_account_name: str = "Hackathon Judge (Demo)"
+
     # Optional SMTP settings for sending verification emails
     smtp_host: str = ""
     smtp_port: int = 587

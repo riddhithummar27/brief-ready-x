@@ -296,7 +296,7 @@ async def send_project_clarification_email(
     unanswered_count = sum(1 for question in detail.get("client_questions", []) if question.get("status") not in ("answered", "dismissed"))
     share_url = body.share_url.strip() if body.share_url else ""
     send_key = body.idempotency_key or secrets.token_urlsafe(24)
-    claim = repo.claim_email_send_request(project_id, actor, send_key)
+    claim = repo.claim_email_send_safe(project_id, actor, send_key)
     if not claim["claimed"]:
         if claim["status"] == "processing":
             raise HTTPException(status_code=409, detail="This email request is already being processed. Please wait before retrying.")
@@ -347,26 +347,29 @@ async def send_project_clarification_email(
             smtp_override=body.smtp_override.model_dump() if body.smtp_override else None,
         )
     except Exception as exc:
-        failure_message = "Email delivery failed. Check the email provider settings and retry with a new send attempt."
-        repo.complete_email_send_request(
-            project_id,
-            actor,
-            send_key,
-            "failed",
-            {"sent": False, "delivery_status": "failed", "provider": "smtp", "message": failure_message},
-        )
-        repo.record_email_outreach(
-            project_id=project_id,
-            actor=actor,
-            client_email=clean_email,
-            client_name=body.client_name,
-            mode=body.mode,
-            subject=final_subject,
-            delivery_result={"sent": False, "delivery_status": "failed", "provider": "smtp"},
-            reminder_hours=body.reminder_hours,
-            auto_followup_enabled=False,
-            unanswered_count=unanswered_count,
-        )
+        failure_message = str(exc) if "SMTP" in str(exc) or "App Password" in str(exc) else "Email delivery failed. Check the email provider settings or recipient address and retry."
+        try:
+            repo.complete_email_send_safe(
+                project_id,
+                actor,
+                send_key,
+                "failed",
+                {"sent": False, "delivery_status": "failed", "provider": "smtp", "message": failure_message},
+            )
+            repo.record_email_outreach(
+                project_id=project_id,
+                actor=actor,
+                client_email=clean_email,
+                client_name=body.client_name,
+                mode=body.mode,
+                subject=final_subject,
+                delivery_result={"sent": False, "delivery_status": "failed", "provider": "smtp"},
+                reminder_hours=body.reminder_hours,
+                auto_followup_enabled=False,
+                unanswered_count=unanswered_count,
+            )
+        except Exception:
+            pass
         raise HTTPException(status_code=502, detail=failure_message) from exc
 
     collab = repo.record_email_outreach(
@@ -389,7 +392,7 @@ async def send_project_clarification_email(
         "collaboration": collab,
     }
     cached_response = {key: value for key, value in response.items() if key != "body_text"}
-    repo.complete_email_send_request(project_id, actor, send_key, "completed", cached_response)
+    repo.complete_email_send_safe(project_id, actor, send_key, "completed", cached_response)
     return response
 
 
